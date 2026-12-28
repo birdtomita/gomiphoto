@@ -318,6 +318,15 @@ final class ScanStore {
         selection.formUnion(visibleCandidates(in: category).map(\.id))
     }
 
+    func deselectAll(in category: GarbageCategory) {
+        selection.subtract(visibleCandidates(in: category).map(\.id))
+    }
+
+    /// なぞって選択で、範囲をまとめて差し替える
+    func setSelection(_ ids: Set<String>) {
+        selection = ids
+    }
+
     // MARK: - 削除
     /// 選択中の写真を削除する。システムの確認ダイアログが出る。
     /// 戻り値は実際に削除できた枚数。

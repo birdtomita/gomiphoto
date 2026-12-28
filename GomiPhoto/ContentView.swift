@@ -2,9 +2,19 @@ import Photos
 import SwiftUI
 import UIKit
 
+// MARK: - セルの位置（なぞって選択用）
+// 選択モード中だけ、各セルの枠をグリッド座標で集める。
+private struct CellFramePreferenceKey: PreferenceKey {
+    static var defaultValue: [String: CGRect] { [:] }
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue()) { _, new in new }
+    }
+}
+
 // MARK: - メイン画面
-// 上にカテゴリ、下に候補グリッド。タップで選択、長押し（または詳細ボタン）で
-// 大きく見てから決められる。選択したら下のバーからまとめて削除。
+// 上にカテゴリ、下に候補グリッド。写真アプリと同じ操作感にする:
+// 通常はタップで大きく表示、「選択」を押すと選択モードになり、
+// タップやドラッグでなぞって複数選択し、下のバーからまとめて削除できる。
 struct ContentView: View {
     @State private var store = ScanStore()
     @State private var category: GarbageCategory = .noPerson
@@ -12,8 +22,26 @@ struct ContentView: View {
     @State private var showSettings = false
     @State private var showDeleteConfirm = false
     @State private var deletedMessage: String?
+    // 写真アプリ式の選択モード
+    @State private var isSelecting = false
+    // なぞって選択の途中状態（開始セル・開始時点の選択・選ぶ方向）
+    @State private var cellFrames: [String: CGRect] = [:]
+    @State private var dragStartID: String?
+    @State private var dragBaseSelection: Set<String> = []
+    @State private var dragSelects = true
+    @State private var dragCancelled = false // 縦ドラッグはスクロールに譲る
+    @State private var lastDragEndedAt: Date?
 
     private let columns = [GridItem(.adaptive(minimum: 104), spacing: 2)]
+
+    private var selectionTitle: String {
+        store.selection.isEmpty ? "項目を選択" : "\(store.selection.count)枚を選択中"
+    }
+
+    private var allVisibleSelected: Bool {
+        let visible = store.visibleCandidates(in: category)
+        return !visible.isEmpty && visible.allSatisfy { store.selection.contains($0.id) }
+    }
 
     var body: some View {
         NavigationStack {
@@ -24,15 +52,35 @@ struct ContentView: View {
                     permissionView
                 }
             }
-            .navigationTitle("ゴミ写真整理")
+            .navigationTitle(isSelecting ? selectionTitle : "ゴミ写真整理")
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showSettings = true
-                    } label: {
-                        Image(systemName: "gearshape")
+                if isSelecting {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button(allVisibleSelected ? "選択解除" : "全て選択") {
+                            if allVisibleSelected {
+                                store.deselectAll(in: category)
+                            } else {
+                                store.selectAll(in: category)
+                            }
+                        }
                     }
-                    .accessibilityLabel("設定")
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("完了") { isSelecting = false }
+                            .bold()
+                    }
+                } else {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("選択") { isSelecting = true }
+                            .disabled(!store.canAccessLibrary || store.visibleCategories.isEmpty)
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            showSettings = true
+                        } label: {
+                            Image(systemName: "gearshape")
+                        }
+                        .accessibilityLabel("設定")
+                    }
                 }
             }
             .sheet(isPresented: $showSettings) {
@@ -116,12 +164,22 @@ struct ContentView: View {
                 noFolderView
             } else {
                 categoryBar
+                if isSelecting {
+                    Text("タップ、または横にドラッグでなぞって選択できます（縦はスクロール）")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 4)
+                }
                 if store.isScanning {
                     scanProgress
                 }
                 grid
             }
-            if !store.selection.isEmpty {
+            // 選択モード中は常に出す（0枚でも削除先が見える）。
+            // 通常モードでも、詳細画面から選んだ分があれば出す。
+            if isSelecting || !store.selection.isEmpty {
                 selectionBar
             }
         }
@@ -225,54 +283,157 @@ struct ContentView: View {
                             cell(candidate)
                         }
                     }
+                    .coordinateSpace(name: "candidateGrid")
+                    // 選択モード中は、ドラッグでなぞった範囲をまとめて選択／解除する。
+                    // なぞっている間はスクロールを止めて、指の動きを選択に使う。
+                    .simultaneousGesture(isSelecting ? dragSelectGesture(visible: visible) : nil)
+                    .onPreferenceChange(CellFramePreferenceKey.self) { frames in
+                        cellFrames = frames
+                    }
                 }
+                .scrollDisabled(dragStartID != nil)
             }
         }
     }
 
     private func cell(_ candidate: PhotoCandidate) -> some View {
         let selected = store.selection.contains(candidate.id)
-        return Button {
-            store.toggleSelection(id: candidate.id)
-        } label: {
-            ZStack(alignment: .topTrailing) {
-                ThumbnailView(asset: store.asset(for: candidate.id))
-                    .aspectRatio(1, contentMode: .fit)
-                if selected {
-                    Color.accentColor.opacity(0.35)
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.title3)
-                        .foregroundStyle(.white, Color.accentColor)
-                        .padding(6)
-                }
+        return ZStack(alignment: .bottomTrailing) {
+            ThumbnailView(asset: store.asset(for: candidate.id))
+                .aspectRatio(1, contentMode: .fit)
+            if selected {
+                Color.accentColor.opacity(0.35)
             }
-            .overlay(alignment: .bottomLeading) {
-                if candidate.isVideo {
-                    Label(Format.duration(candidate.duration), systemImage: "play.fill")
-                        .font(.caption2.bold())
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
-                        .background(.black.opacity(0.55), in: Capsule())
-                        .padding(4)
-                }
+            // 写真アプリと同じく、選択モードでは右下に丸を出す
+            if isSelecting {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundStyle(
+                        selected ? Color.white : Color.white.opacity(0.9),
+                        selected ? Color.accentColor : Color.black.opacity(0.25)
+                    )
+                    .shadow(radius: 2)
+                    .padding(6)
+            } else if selected {
+                // 詳細画面から選んだ分は、通常モードでも分かるようにする
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.title3)
+                    .foregroundStyle(.white, Color.accentColor)
+                    .padding(6)
             }
-            .clipped()
         }
-        .buttonStyle(.plain)
-        .contextMenu {
-            Button {
+        .overlay(alignment: .bottomLeading) {
+            if candidate.isVideo {
+                Label(Format.duration(candidate.duration), systemImage: "play.fill")
+                    .font(.caption2.bold())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(.black.opacity(0.55), in: Capsule())
+                    .padding(4)
+            }
+        }
+        .clipped()
+        .contentShape(Rectangle())
+        .onTapGesture {
+            // なぞり終わりの指離しをタップと誤認しない
+            if dragStartID != nil { return }
+            if let ended = lastDragEndedAt, Date().timeIntervalSince(ended) < 0.35 { return }
+            if isSelecting {
+                store.toggleSelection(id: candidate.id)
+            } else {
                 detailCandidate = candidate
-            } label: {
-                Label("大きく見る", systemImage: "magnifyingglass")
-            }
-            Button {
-                store.keep(ids: [candidate.id])
-            } label: {
-                Label("残す（候補に出さない）", systemImage: "bookmark")
             }
         }
+        .background {
+            // なぞって選択のために、選択モード中だけセルの枠を集める
+            if isSelecting {
+                GeometryReader { proxy in
+                    Color.clear.preference(
+                        key: CellFramePreferenceKey.self,
+                        value: [candidate.id: proxy.frame(in: .named("candidateGrid"))]
+                    )
+                }
+            }
+        }
+        .contextMenu {
+            if !isSelecting {
+                Button {
+                    detailCandidate = candidate
+                } label: {
+                    Label("大きく見る", systemImage: "magnifyingglass")
+                }
+                Button {
+                    store.keep(ids: [candidate.id])
+                } label: {
+                    Label("残す（候補に出さない）", systemImage: "bookmark")
+                }
+            }
+        }
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel(store.reasonText(for: candidate))
+        .accessibilityValue(isSelecting ? (selected ? "選択中" : "未選択") : "")
+        .accessibilityAddTraits(.isButton)
+    }
+
+    // MARK: なぞって選択
+    // 写真アプリと同じく、なぞり始めのセルが未選択なら範囲を選択、
+    // 選択済みなら範囲を解除する。開始セルから今のセルまでの
+    // 連続した範囲が対象で、指を戻すと範囲も縮む。
+    private func dragSelectGesture(visible: [PhotoCandidate]) -> some Gesture {
+        DragGesture(minimumDistance: 8, coordinateSpace: .named("candidateGrid"))
+            .onChanged { value in
+                if dragCancelled { return }
+                if dragStartID == nil {
+                    // 縦に大きく動いたらスクロールとして扱い、選択はしない
+                    let dx = abs(value.translation.width)
+                    let dy = abs(value.translation.height)
+                    if dy > 12, dy > dx * 1.5 {
+                        dragCancelled = true
+                        return
+                    }
+                    guard let startID = candidateID(at: value.startLocation, visible: visible) else {
+                        return
+                    }
+                    dragStartID = startID
+                    dragBaseSelection = store.selection
+                    dragSelects = !store.selection.contains(startID)
+                }
+                guard let startID = dragStartID,
+                      let startIndex = visible.firstIndex(where: { $0.id == startID }),
+                      let currentID = candidateID(at: value.location, visible: visible),
+                      let currentIndex = visible.firstIndex(where: { $0.id == currentID })
+                else { return }
+                let range = visible[min(startIndex, currentIndex)...max(startIndex, currentIndex)]
+                let rangeIDs = Set(range.map(\.id))
+                store.setSelection(
+                    dragSelects
+                        ? dragBaseSelection.union(rangeIDs)
+                        : dragBaseSelection.subtracting(rangeIDs)
+                )
+            }
+            .onEnded { _ in
+                if dragStartID != nil { lastDragEndedAt = Date() }
+                dragStartID = nil
+                dragBaseSelection = []
+                dragCancelled = false
+            }
+    }
+
+    /// 指の位置にあるセル。セルの隙間なら、一番近いセルを返す。
+    private func candidateID(at point: CGPoint, visible: [PhotoCandidate]) -> String? {
+        var nearest: (id: String, distance: CGFloat)?
+        for candidate in visible {
+            guard let frame = cellFrames[candidate.id] else { continue }
+            if frame.contains(point) { return candidate.id }
+            let dx = frame.midX - point.x
+            let dy = frame.midY - point.y
+            let distance = dx * dx + dy * dy
+            if nearest == nil || distance < nearest!.distance {
+                nearest = (candidate.id, distance)
+            }
+        }
+        return nearest?.id
     }
 
     private var selectionBar: some View {
@@ -285,10 +446,13 @@ struct ContentView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            Button("全て選択") { store.selectAll(in: category) }
-                .font(.subheadline)
+            if !isSelecting {
+                Button("選択") { isSelecting = true }
+                    .font(.subheadline)
+            }
             Button("残す") { store.keep(ids: Array(store.selection)) }
                 .font(.subheadline)
+                .disabled(store.selection.isEmpty)
             Button(role: .destructive) {
                 showDeleteConfirm = true
             } label: {
@@ -296,6 +460,7 @@ struct ContentView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(.red)
+            .disabled(store.selection.isEmpty)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
