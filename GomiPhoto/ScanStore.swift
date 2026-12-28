@@ -1,0 +1,270 @@
+import Foundation
+import Photos
+import SwiftUI
+
+// MARK: - アプリ全体の状態
+// 写真ライブラリの読み込み、スキャン（判定）、キャッシュ、
+// 「残す」除外リスト、まとめて削除を担当する。
+@MainActor
+final class ScanStore: ObservableObject {
+
+    // 権限
+    @Published var authorization: PHAuthorizationStatus = .notDetermined
+
+    // スキャン状態
+    @Published var isScanning = false
+    @Published var scannedCount = 0
+    @Published var totalCount = 0
+    @Published var skippedCount = 0 // iCloud未ダウンロード等で判定できなかった枚数
+    @Published var hasScannedOnce = false
+
+    // 判定済みの全写真（候補かどうかは表示時にしきい値で決める）
+    @Published var candidates: [PhotoCandidate] = []
+
+    // 選択中の写真ID
+    @Published var selection: Set<String> = []
+
+    // しきい値（設定画面で調整。変えても再スキャン不要）
+    @Published var blurThreshold: Double {
+        didSet { UserDefaults.standard.set(blurThreshold, forKey: "blurThreshold") }
+    }
+    @Published var darkThreshold: Double {
+        didSet { UserDefaults.standard.set(darkThreshold, forKey: "darkThreshold") }
+    }
+
+    // 「残す」と決めた写真（候補に出さない）
+    @Published private(set) var keptIDs: Set<String> = []
+
+    private var assetsByID: [String: PHAsset] = [:]
+    private var cache: [String: AnalysisResult] = [:]
+    private var scanTask: Task<Void, Never>?
+
+    init() {
+        let defaults = UserDefaults.standard
+        blurThreshold = defaults.object(forKey: "blurThreshold") as? Double ?? 80
+        darkThreshold = defaults.object(forKey: "darkThreshold") as? Double ?? 0.08
+        keptIDs = Set(defaults.stringArray(forKey: "keptIDs") ?? [])
+        cache = Self.loadCache()
+        authorization = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+    }
+
+    // MARK: - 権限
+    func requestAuthorization() {
+        PHPhotoLibrary.requestAuthorization(for: .readWrite) { [weak self] status in
+            Task { @MainActor in
+                self?.authorization = status
+                if status == .authorized || status == .limited {
+                    self?.startScan()
+                }
+            }
+        }
+    }
+
+    var canAccessLibrary: Bool {
+        authorization == .authorized || authorization == .limited
+    }
+
+    // MARK: - 一覧の絞り込み
+    func visibleCandidates(in category: GarbageCategory) -> [PhotoCandidate] {
+        candidates.filter { candidate in
+            !keptIDs.contains(candidate.id)
+                && candidate.categories(blurThreshold: blurThreshold, darkThreshold: darkThreshold)
+                    .contains(category)
+        }
+    }
+
+    func count(in category: GarbageCategory) -> Int {
+        visibleCandidates(in: category).count
+    }
+
+    func asset(for id: String) -> PHAsset? {
+        assetsByID[id]
+    }
+
+    var selectedSize: Int64 {
+        candidates.filter { selection.contains($0.id) }.reduce(0) { $0 + $1.fileSize }
+    }
+
+    // MARK: - スキャン
+    func startScan() {
+        guard canAccessLibrary, !isScanning else { return }
+        isScanning = true
+        scannedCount = 0
+        skippedCount = 0
+
+        // 静止画だけを対象にする（動画は対象外）
+        let fetchOptions = PHFetchOptions()
+        fetchOptions.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        let fetchResult = PHAsset.fetchAssets(with: .image, options: fetchOptions)
+        var assets: [PHAsset] = []
+        fetchResult.enumerateObjects { asset, _, _ in assets.append(asset) }
+        totalCount = assets.count
+        assetsByID = Dictionary(uniqueKeysWithValues: assets.map { ($0.localIdentifier, $0) })
+
+        let cacheSnapshot = cache
+        scanTask = Task.detached(priority: .userInitiated) { [weak self] in
+            var results: [PhotoCandidate] = []
+            var newCacheEntries: [String: AnalysisResult] = [:]
+            var skipped = 0
+
+            // 4枚ずつ並行に判定する。キャッシュ済みは一瞬で終わる。
+            let chunkSize = 4
+            var index = 0
+            while index < assets.count {
+                if Task.isCancelled { break }
+                let chunk = Array(assets[index..<min(index + chunkSize, assets.count)])
+                let chunkResults = await withTaskGroup(
+                    of: (PHAsset, AnalysisResult?).self
+                ) { group in
+                    for asset in chunk {
+                        group.addTask {
+                            if let cached = cacheSnapshot[asset.localIdentifier],
+                               cached.modificationDate == asset.modificationDate {
+                                return (asset, cached)
+                            }
+                            return (asset, PhotoAnalyzer.analyze(asset: asset))
+                        }
+                    }
+                    var collected: [(PHAsset, AnalysisResult?)] = []
+                    for await item in group { collected.append(item) }
+                    return collected
+                }
+
+                for (asset, result) in chunkResults {
+                    if let result {
+                        newCacheEntries[asset.localIdentifier] = result
+                        results.append(PhotoCandidate(
+                            id: asset.localIdentifier,
+                            creationDate: asset.creationDate,
+                            pixelWidth: asset.pixelWidth,
+                            pixelHeight: asset.pixelHeight,
+                            fileSize: Self.fileSize(of: asset),
+                            isScreenshot: asset.mediaSubtypes.contains(.photoScreenshot),
+                            isPanorama: asset.mediaSubtypes.contains(.photoPanorama),
+                            result: result
+                        ))
+                    } else {
+                        skipped += 1
+                    }
+                }
+                index += chunk.count
+
+                // 進捗と途中結果を画面へ反映（全部終わる前から一覧が見える）
+                let progress = index
+                let partial = results
+                let skippedSoFar = skipped
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.scannedCount = progress
+                    self.skippedCount = skippedSoFar
+                    self.candidates = partial.sorted {
+                        ($0.creationDate ?? .distantPast) > ($1.creationDate ?? .distantPast)
+                    }
+                }
+            }
+
+            let finalCache = newCacheEntries
+            let cancelled = Task.isCancelled
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                // 判定できた分はキャッシュに保存（次回はその分だけ速い）
+                for (id, result) in finalCache { self.cache[id] = result }
+                Self.saveCache(self.cache)
+                self.isScanning = false
+                if !cancelled { self.hasScannedOnce = true }
+            }
+        }
+    }
+
+    func cancelScan() {
+        scanTask?.cancel()
+    }
+
+    /// キャッシュを消して最初から判定し直す
+    func rescanAll() {
+        cache = [:]
+        Self.saveCache(cache)
+        candidates = []
+        selection = []
+        hasScannedOnce = false
+        startScan()
+    }
+
+    // MARK: - 残す / 選択
+    func keep(ids: [String]) {
+        keptIDs.formUnion(ids)
+        UserDefaults.standard.set(Array(keptIDs), forKey: "keptIDs")
+        selection.subtract(ids)
+    }
+
+    func resetKept() {
+        keptIDs = []
+        UserDefaults.standard.removeObject(forKey: "keptIDs")
+    }
+
+    func toggleSelection(id: String) {
+        if selection.contains(id) {
+            selection.remove(id)
+        } else {
+            selection.insert(id)
+        }
+    }
+
+    func selectAll(in category: GarbageCategory) {
+        selection.formUnion(visibleCandidates(in: category).map(\.id))
+    }
+
+    // MARK: - 削除
+    /// 選択中の写真を削除する。システムの確認ダイアログが出る。
+    /// 戻り値は実際に削除できた枚数。
+    func deleteSelected() async -> Int {
+        let assets = selection.compactMap { assetsByID[$0] }
+        guard !assets.isEmpty else { return 0 }
+        do {
+            try await PHPhotoLibrary.shared().performChanges {
+                PHAssetChangeRequest.deleteAssets(assets as NSFastEnumeration)
+            }
+        } catch {
+            // ユーザーがシステム確認でキャンセルした場合など
+            return 0
+        }
+        let deletedIDs = Set(assets.map(\.localIdentifier))
+        candidates.removeAll { deletedIDs.contains($0.id) }
+        for id in deletedIDs {
+            assetsByID.removeValue(forKey: id)
+            cache.removeValue(forKey: id)
+        }
+        Self.saveCache(cache)
+        selection.subtract(deletedIDs)
+        return deletedIDs.count
+    }
+
+    // MARK: - 補助
+    nonisolated private static func fileSize(of asset: PHAsset) -> Int64 {
+        // PHAssetResource の fileSize は公開APIにないので KVC で読む（読めなければ0）
+        guard let resource = PHAssetResource.assetResources(for: asset).first,
+              let size = resource.value(forKey: "fileSize") as? Int64 else {
+            return 0
+        }
+        return size
+    }
+
+    private static var cacheURL: URL {
+        let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory.appendingPathComponent("analysis-cache.json")
+    }
+
+    private static func loadCache() -> [String: AnalysisResult] {
+        guard let data = try? Data(contentsOf: cacheURL),
+              let decoded = try? JSONDecoder().decode([String: AnalysisResult].self, from: data) else {
+            return [:]
+        }
+        return decoded
+    }
+
+    private static func saveCache(_ cache: [String: AnalysisResult]) {
+        guard let data = try? JSONEncoder().encode(cache) else { return }
+        try? data.write(to: cacheURL, options: .atomic)
+    }
+}
