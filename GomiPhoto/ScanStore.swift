@@ -418,10 +418,6 @@ final class ScanStore {
         selection = []
     }
 
-    /// なぞって選択で、範囲をまとめて差し替える
-    func setSelection(_ ids: Set<String>) {
-        selection = ids
-    }
 
     // MARK: - 削除
     /// 選択中の写真を削除する。システムの確認ダイアログが出る。
