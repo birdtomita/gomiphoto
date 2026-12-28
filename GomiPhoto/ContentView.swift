@@ -18,6 +18,8 @@ struct ContentView: View {
     @State private var deletedMessage: String?
     // 写真アプリ式の選択モード
     @State private var isSelecting = false
+    // 年インデックスで最後に跳んだ年（見た目の目印用）
+    @State private var jumpedYear: String?
 
     private let columns = [GridItem(.adaptive(minimum: 104), spacing: 2)]
 
@@ -98,6 +100,9 @@ struct ContentView: View {
                let first = store.visibleCategories.first {
                 category = first
             }
+        }
+        .onChange(of: category) { _, _ in
+            jumpedYear = nil
         }
         .onChange(of: store.enabledCategories) { _, enabled in
             // 表示中のフォルダをオフにしたら、残っている先頭のフォルダへ移る
@@ -307,21 +312,97 @@ struct ContentView: View {
             } else {
                 // ここフォトと同じく、単一のLazyVGrid＋Section（見出し固定）で
                 // 年月ごとに分ける。入れ子のグリッドは遅延生成が効きにくく重い。
-                ScrollView {
-                    LazyVGrid(columns: columns, spacing: 2, pinnedViews: [.sectionHeaders]) {
-                        ForEach(store.visibleSections(in: category)) { section in
-                            Section {
-                                ForEach(section.candidates) { candidate in
-                                    cell(candidate)
+                // 右端には年だけのインデックスを置く（月だと多すぎるため）。
+                // タップでその年の最初の月へ跳ぶ。
+                let sections = store.visibleSections(in: category)
+                let years = yearIndexEntries(from: sections)
+                ScrollViewReader { proxy in
+                    ZStack(alignment: .trailing) {
+                        ScrollView {
+                            LazyVGrid(columns: columns, spacing: 2, pinnedViews: [.sectionHeaders]) {
+                                ForEach(sections) { section in
+                                    Section {
+                                        ForEach(section.candidates) { candidate in
+                                            cell(candidate)
+                                        }
+                                    } header: {
+                                        sectionHeader(section)
+                                            .id(section.id)
+                                    }
                                 }
-                            } header: {
-                                sectionHeader(section)
                             }
+                            // 年インデックスにセルと見出しのボタンが隠れないよう空ける
+                            .padding(.trailing, years.count > 1 ? 42 : 0)
+                        }
+                        if years.count > 1 {
+                            yearIndex(years, proxy: proxy)
                         }
                     }
                 }
             }
         }
+    }
+
+    // MARK: 年インデックス
+    // 年月セクションから年だけを抜き出す（月は多すぎるので出さない）。
+    // 各年の行き先は、その年で最初に現れる月のセクション。
+    private struct YearIndexEntry: Identifiable {
+        /// "2026" 形式。日付不明は "unknown"
+        let id: String
+        let label: String
+        /// 跳び先セクションのid
+        let sectionID: String
+    }
+
+    private func yearIndexEntries(from sections: [CandidateSection]) -> [YearIndexEntry] {
+        var entries: [YearIndexEntry] = []
+        var seen: Set<String> = []
+        for section in sections {
+            let year = section.id == "unknown" ? "unknown" : String(section.id.prefix(4))
+            guard !seen.contains(year) else { continue }
+            seen.insert(year)
+            entries.append(YearIndexEntry(
+                id: year,
+                label: year == "unknown" ? "不明" : year,
+                sectionID: section.id
+            ))
+        }
+        return entries
+    }
+
+    // 右端の年インデックス。タップでその年へ跳ぶ。
+    // 自前ジェスチャは付けず、ただのボタン列にする（スクロール最優先）。
+    private func yearIndex(_ years: [YearIndexEntry], proxy: ScrollViewProxy) -> some View {
+        VStack(spacing: 2) {
+            ForEach(years) { entry in
+                Button {
+                    jumpedYear = entry.id
+                    // 遠くへ跳ぶのでアニメーションなし（着地がずれないように）
+                    proxy.scrollTo(entry.sectionID, anchor: .top)
+                } label: {
+                    Text(entry.label)
+                        .font(.caption2.bold())
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .frame(width: 38, height: 24)
+                        .background(
+                            jumpedYear == entry.id
+                                ? Color.accentColor
+                                : Color.clear,
+                            in: Capsule()
+                        )
+                        .foregroundStyle(jumpedYear == entry.id ? Color.white : Color.accentColor)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(entry.id == "unknown" ? "日付不明へ移動" : "\(entry.label)年へ移動")
+            }
+        }
+        .padding(.vertical, 6)
+        .padding(.horizontal, 2)
+        .background(.ultraThinMaterial, in: Capsule())
+        .padding(.trailing, 2)
     }
 
     // 年月の見出し。スクロール中も上に固定される。
