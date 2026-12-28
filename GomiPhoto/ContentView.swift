@@ -67,6 +67,16 @@ struct ContentView: View {
             if store.canAccessLibrary, !store.hasScannedOnce, !store.isScanning {
                 store.startScan()
             }
+            if !store.enabledCategories.contains(category),
+               let first = store.visibleCategories.first {
+                category = first
+            }
+        }
+        .onChange(of: store.enabledCategories) { _, enabled in
+            // 表示中のフォルダをオフにしたら、残っている先頭のフォルダへ移る
+            if !enabled.contains(category), let first = store.visibleCategories.first {
+                category = first
+            }
         }
     }
 
@@ -102,11 +112,15 @@ struct ContentView: View {
     // MARK: メイン
     private var mainContent: some View {
         VStack(spacing: 0) {
-            categoryBar
-            if store.isScanning {
-                scanProgress
+            if store.visibleCategories.isEmpty {
+                noFolderView
+            } else {
+                categoryBar
+                if store.isScanning {
+                    scanProgress
+                }
+                grid
             }
-            grid
             if !store.selection.isEmpty {
                 selectionBar
             }
@@ -116,11 +130,12 @@ struct ContentView: View {
     private var categoryBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                ForEach(GarbageCategory.allCases) { item in
+                ForEach(store.visibleCategories) { item in
                     Button {
                         category = item
                     } label: {
                         HStack(spacing: 4) {
+                            Image(systemName: "folder.fill")
                             Image(systemName: item.systemImage)
                             Text(item.rawValue)
                             Text("\(store.count(in: item))")
@@ -143,6 +158,24 @@ struct ContentView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
         }
+    }
+
+    // フォルダのスイッチが全部オフのとき
+    private var noFolderView: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "folder")
+                .font(.system(size: 44))
+                .foregroundStyle(.secondary)
+            Text("表示するフォルダがありません")
+                .font(.headline)
+            Text("設定で候補フォルダのスイッチを入れてください。")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            Button("設定を開く") { showSettings = true }
+                .buttonStyle(.borderedProminent)
+        }
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var scanProgress: some View {
@@ -213,6 +246,17 @@ struct ContentView: View {
                         .padding(6)
                 }
             }
+            .overlay(alignment: .bottomLeading) {
+                if candidate.isVideo {
+                    Label(Format.duration(candidate.duration), systemImage: "play.fill")
+                        .font(.caption2.bold())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(.black.opacity(0.55), in: Capsule())
+                        .padding(4)
+                }
+            }
             .clipped()
         }
         .buttonStyle(.plain)
@@ -228,9 +272,7 @@ struct ContentView: View {
                 Label("残す（候補に出さない）", systemImage: "bookmark")
             }
         }
-        .accessibilityLabel(
-            candidate.reasonText(blurThreshold: store.blurThreshold, darkThreshold: store.darkThreshold)
-        )
+        .accessibilityLabel(store.reasonText(for: candidate))
     }
 
     private var selectionBar: some View {

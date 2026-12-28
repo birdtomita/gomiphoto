@@ -17,12 +17,48 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section {
+                    ForEach(GarbageCategory.allCases) { category in
+                        Toggle(isOn: Binding(
+                            get: { store.enabledCategories.contains(category) },
+                            set: { store.setCategory(category, enabled: $0) }
+                        )) {
+                            Label {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("\(category.rawValue)（\(store.count(in: category))）")
+                                    Text(category.summary)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            } icon: {
+                                Image(systemName: category.systemImage)
+                            }
+                        }
+                    }
+                } header: {
+                    Text("候補フォルダ")
+                } footer: {
+                    Text("判定したフラグごとにアプリ上のフォルダへまとめます。スイッチを切るとフォルダを隠すだけで、判定は続けます。写真アプリのアルバムは作りません。")
+                }
+
+                Section {
                     VStack(alignment: .leading) {
                         Text("ブレのしきい値: \(Int(store.blurThreshold))")
                         Slider(value: $store.blurThreshold, in: 10...300, step: 10)
                         Text("大きくするほど「ブレ」候補が増えます。シャープな写真は数百以上、ブレた写真は数十以下が目安です。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                    }
+                    Picker("大きい動画とみなす容量", selection: $store.largeVideoMB) {
+                        Text("50MB以上").tag(50)
+                        Text("100MB以上").tag(100)
+                        Text("300MB以上").tag(300)
+                        Text("500MB以上").tag(500)
+                    }
+                    Picker("古いスクショとみなす日数", selection: $store.oldScreenshotDays) {
+                        Text("30日以上前").tag(30)
+                        Text("90日以上前").tag(90)
+                        Text("180日以上前").tag(180)
+                        Text("365日以上前").tag(365)
                     }
                     VStack(alignment: .leading) {
                         Text(String(format: "真っ暗のしきい値: %.2f", store.darkThreshold))

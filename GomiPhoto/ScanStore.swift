@@ -31,6 +31,47 @@ final class ScanStore: ObservableObject {
     @Published var darkThreshold: Double {
         didSet { UserDefaults.standard.set(darkThreshold, forKey: "darkThreshold") }
     }
+    /// 大きい動画とみなす容量（MB）
+    @Published var largeVideoMB: Int {
+        didSet { UserDefaults.standard.set(largeVideoMB, forKey: "largeVideoMB") }
+    }
+    /// 古いスクショとみなす日数
+    @Published var oldScreenshotDays: Int {
+        didSet { UserDefaults.standard.set(oldScreenshotDays, forKey: "oldScreenshotDays") }
+    }
+
+    // 表示するフォルダ（カテゴリ）。設定のスイッチで切り替える。
+    // オフのフォルダは隠すだけで、判定自体は続ける。
+    @Published var enabledCategories: Set<GarbageCategory> {
+        didSet {
+            UserDefaults.standard.set(
+                enabledCategories.map(\.key).sorted(), forKey: "enabledCategories"
+            )
+        }
+    }
+
+    /// スイッチが入っているフォルダ（表示順）
+    var visibleCategories: [GarbageCategory] {
+        GarbageCategory.allCases.filter { enabledCategories.contains($0) }
+    }
+
+    func setCategory(_ category: GarbageCategory, enabled: Bool) {
+        if enabled {
+            enabledCategories.insert(category)
+        } else {
+            enabledCategories.remove(category)
+        }
+    }
+
+    /// 現在のしきい値まとめ
+    var thresholds: CategoryThresholds {
+        CategoryThresholds(
+            blur: blurThreshold,
+            dark: darkThreshold,
+            largeVideoBytes: Int64(largeVideoMB) * 1000 * 1000,
+            oldScreenshotDays: oldScreenshotDays
+        )
+    }
 
     // 「残す」と決めた写真（候補に出さない）
     @Published private(set) var keptIDs: Set<String> = []
@@ -43,6 +84,13 @@ final class ScanStore: ObservableObject {
         let defaults = UserDefaults.standard
         blurThreshold = defaults.object(forKey: "blurThreshold") as? Double ?? 80
         darkThreshold = defaults.object(forKey: "darkThreshold") as? Double ?? 0.08
+        largeVideoMB = defaults.object(forKey: "largeVideoMB") as? Int ?? 100
+        oldScreenshotDays = defaults.object(forKey: "oldScreenshotDays") as? Int ?? 90
+        if let keys = defaults.stringArray(forKey: "enabledCategories") {
+            enabledCategories = Set(keys.compactMap(GarbageCategory.fromKey))
+        } else {
+            enabledCategories = Set(GarbageCategory.allCases)
+        }
         keptIDs = Set(defaults.stringArray(forKey: "keptIDs") ?? [])
         cache = Self.loadCache()
         authorization = PHPhotoLibrary.authorizationStatus(for: .readWrite)
@@ -65,12 +113,50 @@ final class ScanStore: ObservableObject {
     }
 
     // MARK: - 一覧の絞り込み
-    func visibleCandidates(in category: GarbageCategory) -> [PhotoCandidate] {
-        candidates.filter { candidate in
-            !keptIDs.contains(candidate.id)
-                && candidate.categories(blurThreshold: blurThreshold, darkThreshold: darkThreshold)
-                    .contains(category)
+    /// 連写の残りの写真ID。グループごとに、選ばれた写真（なければ一番シャープな1枚）を
+    /// 残して、それ以外を残りとする。
+    var burstLeftoverIDs: Set<String> {
+        var groups: [String: [PhotoCandidate]] = [:]
+        for candidate in candidates {
+            guard let burstID = candidate.burstIdentifier else { continue }
+            groups[burstID, default: []].append(candidate)
         }
+        var leftovers: Set<String> = []
+        for group in groups.values where group.count > 1 {
+            let picks = group.filter(\.isBurstPick)
+            let keepers: Set<String>
+            if !picks.isEmpty {
+                keepers = Set(picks.map(\.id))
+            } else if let best = group.max(by: { $0.result.blurScore < $1.result.blurScore }) {
+                keepers = [best.id]
+            } else {
+                keepers = []
+            }
+            for candidate in group where !keepers.contains(candidate.id) {
+                leftovers.insert(candidate.id)
+            }
+        }
+        return leftovers
+    }
+
+    func visibleCandidates(in category: GarbageCategory) -> [PhotoCandidate] {
+        let leftovers = burstLeftoverIDs
+        let limits = thresholds
+        return candidates.filter { candidate in
+            !keptIDs.contains(candidate.id)
+                && candidate.categories(
+                    thresholds: limits,
+                    isBurstLeftover: leftovers.contains(candidate.id)
+                ).contains(category)
+        }
+    }
+
+    /// 詳細・読み上げ用の判定理由（連写の残り判定込み）
+    func reasonText(for candidate: PhotoCandidate) -> String {
+        candidate.reasonText(
+            thresholds: thresholds,
+            isBurstLeftover: burstLeftoverIDs.contains(candidate.id)
+        )
     }
 
     func count(in category: GarbageCategory) -> Int {
@@ -92,10 +178,10 @@ final class ScanStore: ObservableObject {
         scannedCount = 0
         skippedCount = 0
 
-        // 静止画だけを対象にする（動画は対象外）
+        // 写真と動画を対象にする（動画は容量だけ見て「大きい動画」フォルダへ）
         let fetchOptions = PHFetchOptions()
         fetchOptions.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
-        let fetchResult = PHAsset.fetchAssets(with: .image, options: fetchOptions)
+        let fetchResult = PHAsset.fetchAssets(with: fetchOptions)
         var assets: [PHAsset] = []
         fetchResult.enumerateObjects { asset, _, _ in assets.append(asset) }
         totalCount = assets.count
@@ -118,7 +204,14 @@ final class ScanStore: ObservableObject {
                 ) { group in
                     for asset in chunk {
                         group.addTask {
+                            // 動画は画像判定をしない（容量と長さだけ使う）
+                            if asset.mediaType == .video {
+                                return (asset, AnalysisResult.videoPlaceholder(
+                                    modificationDate: asset.modificationDate
+                                ))
+                            }
                             if let cached = cacheSnapshot[asset.localIdentifier],
+                               cached.version == AnalysisResult.currentVersion,
                                cached.modificationDate == asset.modificationDate {
                                 return (asset, cached)
                             }
@@ -132,7 +225,10 @@ final class ScanStore: ObservableObject {
 
                 for (asset, result) in chunkResults {
                     if let result {
-                        newCacheEntries[asset.localIdentifier] = result
+                        // 動画の仮判定はキャッシュしない
+                        if asset.mediaType == .image {
+                            newCacheEntries[asset.localIdentifier] = result
+                        }
                         results.append(PhotoCandidate(
                             id: asset.localIdentifier,
                             creationDate: asset.creationDate,
@@ -141,6 +237,11 @@ final class ScanStore: ObservableObject {
                             fileSize: Self.fileSize(of: asset),
                             isScreenshot: asset.mediaSubtypes.contains(.photoScreenshot),
                             isPanorama: asset.mediaSubtypes.contains(.photoPanorama),
+                            isVideo: asset.mediaType == .video,
+                            duration: asset.duration,
+                            burstIdentifier: asset.burstIdentifier,
+                            isBurstPick: asset.burstSelectionTypes.contains(.userPick)
+                                || asset.burstSelectionTypes.contains(.autoPick),
                             result: result
                         ))
                     } else {

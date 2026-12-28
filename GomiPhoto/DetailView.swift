@@ -17,21 +17,23 @@ struct DetailView: View {
 
                 VStack(alignment: .leading, spacing: 6) {
                     Label(
-                        candidate.reasonText(
-                            blurThreshold: store.blurThreshold,
-                            darkThreshold: store.darkThreshold
-                        ),
+                        store.reasonText(for: candidate),
                         systemImage: "exclamationmark.triangle"
                     )
                     .font(.subheadline.bold())
                     Text("撮影日時: \(Format.date(candidate.creationDate))")
                     Text("大きさ: \(candidate.pixelWidth) x \(candidate.pixelHeight)（\(Format.fileSize(candidate.fileSize))）")
-                    Text(String(
-                        format: "シャープさ %.0f / 明るさ %.2f / 人物・動物 %@",
-                        candidate.result.blurScore,
-                        candidate.result.luminance,
-                        candidate.result.hasSubject ? "あり" : "なし"
-                    ))
+                    if candidate.isVideo {
+                        Text("動画の長さ: \(Format.duration(candidate.duration))")
+                    } else {
+                        Text(String(
+                            format: "シャープさ %.0f / 明るさ %.2f / 人物・動物 %@ / 指写り %.0f%%",
+                            candidate.result.blurScore,
+                            candidate.result.luminance,
+                            candidate.result.hasSubject ? "あり" : "なし",
+                            candidate.result.fingerScore * 100
+                        ))
+                    }
                 }
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
@@ -63,7 +65,7 @@ struct DetailView: View {
                 }
             }
             .padding(20)
-            .navigationTitle("写真の詳細")
+            .navigationTitle(candidate.isVideo ? "動画の詳細" : "写真の詳細")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {

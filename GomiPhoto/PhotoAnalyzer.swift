@@ -8,6 +8,7 @@ import Vision
 // - 人物・動物: Vision の検出リクエスト
 // - ブレ: グレースケール化してラプラシアン分散（エッジの強さのばらつき）
 // - 明るさ: 平均輝度
+// - 指写り: 端の1辺を肌色・暖色の暗部が覆う割合
 // 重い処理なので、呼び出し側はバックグラウンドで回すこと。
 enum PhotoAnalyzer {
 
@@ -18,10 +19,12 @@ enum PhotoAnalyzer {
         }
         let hasSubject = detectSubject(in: cgImage)
         let (blurScore, luminance) = imageMetrics(cgImage: cgImage)
+        let fingerScore = fingerScore(cgImage: cgImage)
         return AnalysisResult(
             hasSubject: hasSubject,
             blurScore: blurScore,
             luminance: luminance,
+            fingerScore: fingerScore,
             modificationDate: asset.modificationDate
         )
     }
@@ -107,5 +110,62 @@ enum PhotoAnalyzer {
         let mean = laplacians.reduce(0, +) / Double(laplacians.count)
         let variance = laplacians.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Double(laplacians.count)
         return (blurScore: variance, luminance: luminance)
+    }
+
+    // MARK: 指写り
+    /// 80x80 のカラーに落とし、上下左右の端の帯ごとに
+    /// 「肌色らしい／暖色の暗部」ピクセルの割合を出す。一番大きい辺の割合が指標。
+    /// 指がレンズ端にかかると、その辺がぼけた肌色で大きく覆われるため。
+    /// 夜景など暗いだけの写真を拾わないよう、暖色寄り（赤が青より強い）だけ数える。
+    private static func fingerScore(cgImage: CGImage) -> Double {
+        let side = 80
+        let band = 10 // 端からこの幅までを「端」とみなす
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let context = CGContext(
+            data: &pixels,
+            width: side,
+            height: side,
+            bitsPerComponent: 8,
+            bytesPerRow: side * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return 0
+        }
+        context.interpolationQuality = .medium
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: side, height: side))
+
+        func isFingerLike(x: Int, y: Int) -> Bool {
+            let offset = (y * side + x) * 4
+            let red = Int(pixels[offset])
+            let green = Int(pixels[offset + 1])
+            let blue = Int(pixels[offset + 2])
+            // 肌色: 赤が強く、赤 > 緑 > 青
+            let skin = red > 90 && red > green + 15 && green > blue + 5 && red - blue > 40
+            // 暖色の暗部: 暗いが赤寄り（指の影）
+            let warmDark = red < 80 && red >= green && green >= blue && red - blue > 12
+            return skin || warmDark
+        }
+
+        // CGContext は原点が左下なので y=0 が下辺。どの辺かは問わないのでそのまま数える
+        var sideFractions: [Double] = []
+        // 下辺・上辺
+        for yRange in [0..<band, (side - band)..<side] {
+            var hit = 0
+            for y in yRange {
+                for x in 0..<side where isFingerLike(x: x, y: y) { hit += 1 }
+            }
+            sideFractions.append(Double(hit) / Double(band * side))
+        }
+        // 左辺・右辺
+        for xRange in [0..<band, (side - band)..<side] {
+            var hit = 0
+            for x in xRange {
+                for y in 0..<side where isFingerLike(x: x, y: y) { hit += 1 }
+            }
+            sideFractions.append(Double(hit) / Double(band * side))
+        }
+        return sideFractions.max() ?? 0
     }
 }
