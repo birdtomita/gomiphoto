@@ -479,6 +479,15 @@ struct ContentView: View {
                     .padding(.vertical, 2)
                     .background(.black.opacity(0.55), in: Capsule())
                     .padding(4)
+            } else if category == .duplicate {
+                // 重複フォルダでは、余った方であることが分かるようにする
+                Label("重複", systemImage: "doc.on.doc.fill")
+                    .font(.caption2.bold())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(.black.opacity(0.55), in: Capsule())
+                    .padding(4)
             }
         }
         .clipped()

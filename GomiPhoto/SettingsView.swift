@@ -54,6 +54,14 @@ struct SettingsView: View {
                         Text("300MB以上").tag(300)
                         Text("500MB以上").tag(500)
                     }
+                    Picker("重複の似ている強さ", selection: $store.duplicateHashDistance) {
+                        Text("厳しめ（ほぼ同じ絵だけ）").tag(3)
+                        Text("ふつう").tag(6)
+                        Text("ゆるめ（似た構図も）").tag(10)
+                    }
+                    Text("重複は同じ日に撮った写真同士だけ比べます。圧縮率が違うだけの同じ絵も拾います。一番大きい1枚は残す想定で候補に入れません。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     Picker("古いスクショとみなす日数", selection: $store.oldScreenshotDays) {
                         Text("30日以上前").tag(30)
                         Text("90日以上前").tag(90)

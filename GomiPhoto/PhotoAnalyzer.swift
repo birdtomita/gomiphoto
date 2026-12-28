@@ -9,6 +9,7 @@ import Vision
 // - ブレ: グレースケール化してラプラシアン分散（エッジの強さのばらつき）
 // - 明るさ: 平均輝度
 // - 指写り: 端の1辺を肌色・暖色の暗部が覆う割合
+// - 重複: 画像の指紋（dHash）と平均の色。同じ日の似た画像同士だけ比べる
 // 重い処理なので、呼び出し側はバックグラウンドで回すこと。
 enum PhotoAnalyzer {
 
@@ -20,13 +21,26 @@ enum PhotoAnalyzer {
         let hasSubject = detectSubject(in: cgImage)
         let (blurScore, luminance) = imageMetrics(cgImage: cgImage)
         let fingerScore = fingerScore(cgImage: cgImage)
+        let fp = fingerprint(cgImage: cgImage)
         return AnalysisResult(
             hasSubject: hasSubject,
             blurScore: blurScore,
             luminance: luminance,
             fingerScore: fingerScore,
+            perceptualHash: fp?.hash,
+            averageColor: fp?.averageColor,
             modificationDate: asset.modificationDate
         )
+    }
+
+    /// 指紋だけ作る。古いキャッシュ（指紋なし）の分を埋める用で、
+    /// Vision の判定はやり直さず、小さい画像だけ読むので軽い。
+    /// 画像が取れない（iCloud未ダウンロード等）場合は nil。
+    static func fingerprintOnly(asset: PHAsset) -> (hash: UInt64, averageColor: UInt32)? {
+        guard let cgImage = requestCGImage(asset: asset, targetSize: 128) else {
+            return nil
+        }
+        return fingerprint(cgImage: cgImage)
     }
 
     // MARK: 画像取得
@@ -110,6 +124,64 @@ enum PhotoAnalyzer {
         let mean = laplacians.reduce(0, +) / Double(laplacians.count)
         let variance = laplacians.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Double(laplacians.count)
         return (blurScore: variance, luminance: luminance)
+    }
+
+    // MARK: 重複判定用の指紋（dHash）
+    /// 9x8 に縮めて、横に並ぶ明るさの左右差を64ビットにする。
+    /// 圧縮率やサイズが違っても、同じ絵ならほぼ同じ指紋になる。
+    /// あわせて平均の色も返す（色違いの同じ構図を除くため）。
+    private static func fingerprint(
+        cgImage: CGImage
+    ) -> (hash: UInt64, averageColor: UInt32)? {
+        let width = 9
+        let height = 8
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let context = CGContext(
+            data: &pixels,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+        context.interpolationQuality = .medium
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+        func luminance(x: Int, y: Int) -> Int {
+            let offset = (y * width + x) * 4
+            // 人の目に近い重み付け（緑を重く）
+            return (Int(pixels[offset]) * 299
+                + Int(pixels[offset + 1]) * 587
+                + Int(pixels[offset + 2]) * 114) / 1000
+        }
+
+        var hash: UInt64 = 0
+        for y in 0..<height {
+            for x in 0..<(width - 1) {
+                hash <<= 1
+                if luminance(x: x, y: y) > luminance(x: x + 1, y: y) {
+                    hash |= 1
+                }
+            }
+        }
+
+        var redSum = 0
+        var greenSum = 0
+        var blueSum = 0
+        for index in 0..<(width * height) {
+            redSum += Int(pixels[index * 4])
+            greenSum += Int(pixels[index * 4 + 1])
+            blueSum += Int(pixels[index * 4 + 2])
+        }
+        let count = width * height
+        let averageColor = (UInt32(redSum / count) << 16)
+            | (UInt32(greenSum / count) << 8)
+            | UInt32(blueSum / count)
+        return (hash: hash, averageColor: averageColor)
     }
 
     // MARK: 指写り

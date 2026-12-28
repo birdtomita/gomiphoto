@@ -49,6 +49,8 @@ final class ScanStore {
     /// メインスレッドが塞がるので、カテゴリ分けと一緒に1回だけ作る。
     private(set) var sectionsByCategory: [GarbageCategory: [CandidateSection]] = [:]
     private var burstLeftoverCache: Set<String> = []
+    /// 重複候補（同じ日の似た写真の余った方）のID → グループの枚数
+    private var duplicateCache: [String: Int] = [:]
     private var candidateByID: [String: PhotoCandidate] = [:]
 
     // 選択中の写真ID
@@ -81,6 +83,13 @@ final class ScanStore {
             refreshDerived()
         }
     }
+    /// 重複とみなす指紋の違い（64ビット中）。小さいほど厳しい
+    var duplicateHashDistance: Int {
+        didSet {
+            UserDefaults.standard.set(duplicateHashDistance, forKey: "duplicateHashDistance")
+            refreshDerived()
+        }
+    }
 
     // 表示するフォルダ（カテゴリ）。設定のスイッチで切り替える。
     // オフのフォルダは隠すだけで、判定自体は続ける。
@@ -110,6 +119,7 @@ final class ScanStore {
         CategoryThresholds(
             blur: blurThreshold,
             dark: darkThreshold,
+            duplicateHashDistance: duplicateHashDistance,
             largeVideoBytes: Int64(largeVideoMB) * 1000 * 1000,
             oldScreenshotDays: oldScreenshotDays
         )
@@ -132,10 +142,21 @@ final class ScanStore {
         darkThreshold = defaults.object(forKey: "darkThreshold") as? Double ?? 0.08
         largeVideoMB = defaults.object(forKey: "largeVideoMB") as? Int ?? 100
         oldScreenshotDays = defaults.object(forKey: "oldScreenshotDays") as? Int ?? 90
+        duplicateHashDistance = defaults.object(forKey: "duplicateHashDistance") as? Int ?? 6
         if let keys = defaults.stringArray(forKey: "enabledCategories") {
             enabledCategories = Set(keys.compactMap(GarbageCategory.fromKey))
         } else {
             enabledCategories = Set(GarbageCategory.allCases)
+        }
+        // 後から増えたフォルダは、保存済みの表示設定に無いままだと
+        // 最初から隠れてしまう。増えた版で1回だけ表示に入れる
+        // （その後ユーザーが切ったら、その設定を尊重する）。
+        if !defaults.bool(forKey: "duplicateCategoryIntroduced") {
+            enabledCategories.insert(.duplicate)
+            defaults.set(true, forKey: "duplicateCategoryIntroduced")
+            defaults.set(
+                enabledCategories.map(\.key).sorted(), forKey: "enabledCategories"
+            )
         }
         keptIDs = Set(defaults.stringArray(forKey: "keptIDs") ?? [])
         cache = Self.loadCache()
@@ -188,6 +209,13 @@ final class ScanStore {
             }
         }
         burstLeftoverCache = leftovers
+        // 重複候補: 同じ日に撮った似た写真だけ比べる（全件同士は比べない）。
+        // 指紋同士の比較は軽いので、判定中に候補が増えるたび計算しても
+        // スクロールは止まらない。
+        duplicateCache = DuplicateDetector.leftovers(
+            from: candidates,
+            maxHashDistance: duplicateHashDistance
+        )
         candidateByID = Dictionary(
             candidates.map { ($0.id, $0) },
             uniquingKeysWith: { first, _ in first }
@@ -198,7 +226,8 @@ final class ScanStore {
         for candidate in candidates where !keptIDs.contains(candidate.id) {
             for category in candidate.categories(
                 thresholds: limits,
-                isBurstLeftover: leftovers.contains(candidate.id)
+                isBurstLeftover: leftovers.contains(candidate.id),
+                isDuplicate: duplicateCache[candidate.id] != nil
             ) {
                 byCategory[category, default: []].append(candidate)
             }
@@ -220,11 +249,13 @@ final class ScanStore {
         sectionsByCategory[category] ?? []
     }
 
-    /// 詳細・読み上げ用の判定理由（連写の残り判定込み）
+    /// 詳細・読み上げ用の判定理由（連写の残り・重複判定込み）
     func reasonText(for candidate: PhotoCandidate) -> String {
         candidate.reasonText(
             thresholds: thresholds,
-            isBurstLeftover: burstLeftoverCache.contains(candidate.id)
+            isBurstLeftover: burstLeftoverCache.contains(candidate.id),
+            isDuplicate: duplicateCache[candidate.id] != nil,
+            duplicateGroupCount: duplicateCache[candidate.id] ?? 0
         )
     }
 
@@ -288,6 +319,17 @@ final class ScanStore {
                             if let cached = cacheSnapshot[asset.localIdentifier],
                                cached.version == AnalysisResult.currentVersion,
                                cached.modificationDate == asset.modificationDate {
+                                // 指紋が無い古いキャッシュは、小さい画像だけ
+                                // 読んで指紋を埋める。Vision の判定は
+                                // やり直さないので、初回だけ少し時間がかかる。
+                                // 取れなければ判定はそのまま使い、次回また試す。
+                                if cached.perceptualHash == nil,
+                                   let fingerprint = PhotoAnalyzer.fingerprintOnly(asset: asset) {
+                                    var updated = cached
+                                    updated.perceptualHash = fingerprint.hash
+                                    updated.averageColor = fingerprint.averageColor
+                                    return (asset, updated)
+                                }
                                 return (asset, cached)
                             }
                             return (asset, PhotoAnalyzer.analyze(asset: asset))
