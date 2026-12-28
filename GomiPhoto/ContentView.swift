@@ -11,6 +11,14 @@ private struct CellFramePreferenceKey: PreferenceKey {
     }
 }
 
+// セルの枠の置き場。@State の辞書に入れると、スクロールで新しいセルが
+// 現れるたび・判定中に候補が増えるたびに枠が変わって画面全体が描き直され、
+// スクロール自体と競合して止まってしまう。枠は描画には使わないので、
+// 画面を更新しない箱に入れて、なぞり選択のときだけ読む。
+private final class CellFrameBox {
+    var frames: [String: CGRect] = [:]
+}
+
 // MARK: - メイン画面
 // 上にカテゴリ、下に候補グリッド。写真アプリと同じ操作感にする:
 // 通常はタップで大きく表示、「選択」を押すと選択モードになり、
@@ -25,7 +33,7 @@ struct ContentView: View {
     // 写真アプリ式の選択モード
     @State private var isSelecting = false
     // なぞって選択の途中状態（開始セル・開始時点の選択・選ぶ方向）
-    @State private var cellFrames: [String: CGRect] = [:]
+    @State private var cellFrameBox = CellFrameBox()
     @State private var dragStartID: String?
     @State private var dragBaseSelection: Set<String> = []
     @State private var dragSelects = true
@@ -351,16 +359,21 @@ struct ContentView: View {
                     .coordinateSpace(name: "candidateGrid")
                     // 選択モード中は、横ドラッグでなぞった範囲をまとめて選択／解除する。
                     // 縦ドラッグはスクロール。方向が決まるまではどちらも奪わない。
-                    .simultaneousGesture(isSelecting ? dragSelectGesture(visible: visible) : nil)
+                    .simultaneousGesture(isSelecting ? dragSelectGesture : nil)
                     .onChange(of: dragGestureActive) { _, active in
                         // 指を離した／システムにキャンセルされたら、必ず後始末する
                         if !active { endDragSelect() }
                     }
                     .onPreferenceChange(CellFramePreferenceKey.self) { frames in
-                        cellFrames = frames
+                        // 箱に入れるだけ。画面の再描画は起こさない
+                        cellFrameBox.frames = frames
                     }
                 }
-                .scrollDisabled(dragStartID != nil)
+                // なぞり選択の最中だけスクロールを止める。
+                // dragGestureActive も条件に入れておくと、判定中の更新などで
+                // ジェスチャが途中で切れて後始末が漏れても、指を離せば
+                // スクロールが必ず戻る（止まったままにならない）。
+                .scrollDisabled(dragStartID != nil && dragGestureActive)
             }
         }
     }
@@ -457,13 +470,16 @@ struct ContentView: View {
     // 写真アプリと同じく、なぞり始めのセルが未選択なら範囲を選択、
     // 選択済みなら範囲を解除する。開始セルから今のセルまでの
     // 連続した範囲が対象で、指を戻すと範囲も縮む。
-    private func dragSelectGesture(visible: [PhotoCandidate]) -> some Gesture {
+    // 一覧は指が動いた時点で store から取る。判定中は候補が増え続けるので、
+    // ジェスチャを作った時点の一覧を掴んだままだと古い並びで範囲がずれる。
+    private var dragSelectGesture: some Gesture {
         DragGesture(minimumDistance: 8, coordinateSpace: .named("candidateGrid"))
             .updating($dragGestureActive) { _, state, _ in
                 state = true
             }
             .onChanged { value in
                 if dragCancelled { return }
+                let visible = store.visibleCandidates(in: category)
                 if dragStartID == nil {
                     // 方向が決まるまでは選択を始めない（＝スクロールを止めない）。
                     // 以前は動き始めの数ptで選択として確定し、scrollDisabled が
@@ -520,7 +536,7 @@ struct ContentView: View {
     private func candidateID(at point: CGPoint, visible: [PhotoCandidate]) -> String? {
         var nearest: (id: String, distance: CGFloat)?
         for candidate in visible {
-            guard let frame = cellFrames[candidate.id] else { continue }
+            guard let frame = cellFrameBox.frames[candidate.id] else { continue }
             if frame.contains(point) { return candidate.id }
             let dx = frame.midX - point.x
             let dy = frame.midY - point.y

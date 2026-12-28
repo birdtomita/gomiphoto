@@ -34,25 +34,48 @@ final class ScanStore {
     }
 
     // 判定済みの全写真（候補かどうかは表示時にしきい値で決める）
-    var candidates: [PhotoCandidate] = []
+    // 変わるたびにカテゴリ分けを1回だけ計算してキャッシュする。
+    // 以前は画面を描くたびに全カテゴリ分を全件フィルタし直していたため、
+    // 判定中（結果が次々に増える）にメインスレッドが塞がれて
+    // 選択モードでスクロールできなくなっていた。
+    var candidates: [PhotoCandidate] = [] {
+        didSet { refreshDerived() }
+    }
+
+    /// カテゴリごとの候補（refreshDerived で作るキャッシュ）
+    private(set) var visibleByCategory: [GarbageCategory: [PhotoCandidate]] = [:]
+    private var burstLeftoverCache: Set<String> = []
+    private var candidateByID: [String: PhotoCandidate] = [:]
 
     // 選択中の写真ID
     var selection: Set<String> = []
 
     // しきい値（設定画面で調整。変えても再スキャン不要）
     var blurThreshold: Double {
-        didSet { UserDefaults.standard.set(blurThreshold, forKey: "blurThreshold") }
+        didSet {
+            UserDefaults.standard.set(blurThreshold, forKey: "blurThreshold")
+            refreshDerived()
+        }
     }
     var darkThreshold: Double {
-        didSet { UserDefaults.standard.set(darkThreshold, forKey: "darkThreshold") }
+        didSet {
+            UserDefaults.standard.set(darkThreshold, forKey: "darkThreshold")
+            refreshDerived()
+        }
     }
     /// 大きい動画とみなす容量（MB）
     var largeVideoMB: Int {
-        didSet { UserDefaults.standard.set(largeVideoMB, forKey: "largeVideoMB") }
+        didSet {
+            UserDefaults.standard.set(largeVideoMB, forKey: "largeVideoMB")
+            refreshDerived()
+        }
     }
     /// 古いスクショとみなす日数
     var oldScreenshotDays: Int {
-        didSet { UserDefaults.standard.set(oldScreenshotDays, forKey: "oldScreenshotDays") }
+        didSet {
+            UserDefaults.standard.set(oldScreenshotDays, forKey: "oldScreenshotDays")
+            refreshDerived()
+        }
     }
 
     // 表示するフォルダ（カテゴリ）。設定のスイッチで切り替える。
@@ -89,11 +112,15 @@ final class ScanStore {
     }
 
     // 「残す」と決めた写真（候補に出さない）
-    private(set) var keptIDs: Set<String> = []
+    private(set) var keptIDs: Set<String> = [] {
+        didSet { refreshDerived() }
+    }
 
     private var assetsByID: [String: PHAsset] = [:]
     @ObservationIgnored private var cache: [String: AnalysisResult] = [:]
     @ObservationIgnored private var scanTask: Task<Void, Never>?
+    /// 判定中に削除した写真。途中結果の反映で一覧に復活しないように覚えておく
+    @ObservationIgnored private var deletedDuringScanIDs: Set<String> = []
 
     init() {
         let defaults = UserDefaults.standard
@@ -109,6 +136,7 @@ final class ScanStore {
         keptIDs = Set(defaults.stringArray(forKey: "keptIDs") ?? [])
         cache = Self.loadCache()
         authorization = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        refreshDerived()
     }
 
     // MARK: - 権限
@@ -128,9 +156,13 @@ final class ScanStore {
     }
 
     // MARK: - 一覧の絞り込み
-    /// 連写の残りの写真ID。グループごとに、選ばれた写真（なければ一番シャープな1枚）を
-    /// 残して、それ以外を残りとする。
-    var burstLeftoverIDs: Set<String> {
+    /// カテゴリ分けを1回だけ計算してキャッシュする。
+    /// candidates / keptIDs / しきい値が変わったときだけ呼ぶ。
+    /// 画面を描くたびに全件をフィルタし直すと、判定中に結果が増えるたび
+    /// メインスレッドが塞がり、スクロールや選択の操作が止まってしまう。
+    private func refreshDerived() {
+        // 連写の残り: グループごとに、選ばれた写真（なければ一番シャープな1枚）を
+        // 残して、それ以外を残りとする。
         var groups: [String: [PhotoCandidate]] = [:]
         for candidate in candidates {
             guard let burstID = candidate.burstIdentifier else { continue }
@@ -151,31 +183,42 @@ final class ScanStore {
                 leftovers.insert(candidate.id)
             }
         }
-        return leftovers
+        burstLeftoverCache = leftovers
+        candidateByID = Dictionary(
+            candidates.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+
+        let limits = thresholds
+        var byCategory: [GarbageCategory: [PhotoCandidate]] = [:]
+        for candidate in candidates where !keptIDs.contains(candidate.id) {
+            for category in candidate.categories(
+                thresholds: limits,
+                isBurstLeftover: leftovers.contains(candidate.id)
+            ) {
+                byCategory[category, default: []].append(candidate)
+            }
+        }
+        visibleByCategory = byCategory
     }
 
+    /// 連写の残りの写真ID（キャッシュ済み）
+    var burstLeftoverIDs: Set<String> { burstLeftoverCache }
+
     func visibleCandidates(in category: GarbageCategory) -> [PhotoCandidate] {
-        let leftovers = burstLeftoverIDs
-        let limits = thresholds
-        return candidates.filter { candidate in
-            !keptIDs.contains(candidate.id)
-                && candidate.categories(
-                    thresholds: limits,
-                    isBurstLeftover: leftovers.contains(candidate.id)
-                ).contains(category)
-        }
+        visibleByCategory[category] ?? []
     }
 
     /// 詳細・読み上げ用の判定理由（連写の残り判定込み）
     func reasonText(for candidate: PhotoCandidate) -> String {
         candidate.reasonText(
             thresholds: thresholds,
-            isBurstLeftover: burstLeftoverIDs.contains(candidate.id)
+            isBurstLeftover: burstLeftoverCache.contains(candidate.id)
         )
     }
 
     func count(in category: GarbageCategory) -> Int {
-        visibleCandidates(in: category).count
+        visibleByCategory[category]?.count ?? 0
     }
 
     func asset(for id: String) -> PHAsset? {
@@ -183,7 +226,7 @@ final class ScanStore {
     }
 
     var selectedSize: Int64 {
-        candidates.filter { selection.contains($0.id) }.reduce(0) { $0 + $1.fileSize }
+        selection.reduce(0) { $0 + (candidateByID[$1]?.fileSize ?? 0) }
     }
 
     // MARK: - スキャン
@@ -193,6 +236,7 @@ final class ScanStore {
         wasScanCancelled = false
         scannedCount = 0
         skippedCount = 0
+        deletedDuringScanIDs = []
 
         // 写真と動画を対象にする（動画は容量だけ見て「大きい動画」フォルダへ）
         let fetchOptions = PHFetchOptions()
@@ -208,6 +252,10 @@ final class ScanStore {
             var results: [PhotoCandidate] = []
             var newCacheEntries: [String: AnalysisResult] = [:]
             var skipped = 0
+            // 画面への反映は間引く。4枚終わるたびに反映すると、キャッシュ済みで
+            // 速いときは1秒に何十回も画面全体が描き直され、判定中の選択モードで
+            // スクロールが止まってしまう。進捗も候補も0.5秒に1回で十分伝わる。
+            var lastPublishedAt = Date.distantPast
 
             // 4枚ずつ並行に判定する。キャッシュ済みは一瞬で終わる。
             let chunkSize = 4
@@ -239,13 +287,14 @@ final class ScanStore {
                     return collected
                 }
 
+                var chunkCandidates: [PhotoCandidate] = []
                 for (asset, result) in chunkResults {
                     if let result {
                         // 動画の仮判定はキャッシュしない
                         if asset.mediaType == .image {
                             newCacheEntries[asset.localIdentifier] = result
                         }
-                        results.append(PhotoCandidate(
+                        chunkCandidates.append(PhotoCandidate(
                             id: asset.localIdentifier,
                             creationDate: asset.creationDate,
                             pixelWidth: asset.pixelWidth,
@@ -264,9 +313,23 @@ final class ScanStore {
                         skipped += 1
                     }
                 }
+                // 取得順は撮影日の新しい順で、塊もその順に進むので、
+                // 塊の中だけ並べ替えれば全体も新しい順のままになる
+                // （反映のたびに全件ソートしない）。
+                chunkCandidates.sort {
+                    ($0.creationDate ?? .distantPast) > ($1.creationDate ?? .distantPast)
+                }
+                results.append(contentsOf: chunkCandidates)
                 index += chunk.count
 
-                // 進捗と途中結果を画面へ反映（全部終わる前から一覧が見える）
+                // 進捗と途中結果を画面へ反映（全部終わる前から一覧が見える）。
+                // ただし0.5秒に1回まで。最後の塊は必ず反映する。
+                let now = Date()
+                guard index >= assets.count
+                        || now.timeIntervalSince(lastPublishedAt) >= 0.5 else {
+                    continue
+                }
+                lastPublishedAt = now
                 let progress = index
                 let partial = results
                 let skippedSoFar = skipped
@@ -274,22 +337,33 @@ final class ScanStore {
                     guard let self else { return }
                     self.scannedCount = progress
                     self.skippedCount = skippedSoFar
-                    self.candidates = partial.sorted {
-                        ($0.creationDate ?? .distantPast) > ($1.creationDate ?? .distantPast)
+                    // 判定中に削除した写真は、途中結果で復活させない
+                    self.candidates = partial.filter {
+                        !self.deletedDuringScanIDs.contains($0.id)
                     }
                 }
             }
 
             let finalCache = newCacheEntries
+            let finalResults = results
+            let finalSkipped = skipped
+            let finalProgress = index
             let cancelled = Task.isCancelled
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 // 判定できた分はキャッシュに保存（次回はその分だけ速い）
                 for (id, result) in finalCache { self.cache[id] = result }
                 Self.saveCache(self.cache)
+                // 間引きで最後の反映が省かれていても、ここで必ず最新にする
+                self.candidates = finalResults.filter {
+                    !self.deletedDuringScanIDs.contains($0.id)
+                }
+                self.skippedCount = finalSkipped
                 self.isScanning = false
                 self.wasScanCancelled = cancelled
-                if !cancelled {
+                if cancelled {
+                    self.scannedCount = finalProgress
+                } else {
                     self.hasScannedOnce = true
                     self.scannedCount = self.totalCount
                 }
@@ -364,6 +438,8 @@ final class ScanStore {
             return 0
         }
         let deletedIDs = Set(assets.map(\.localIdentifier))
+        // 判定中なら、途中結果の反映で一覧に復活しないようにする
+        deletedDuringScanIDs.formUnion(deletedIDs)
         candidates.removeAll { deletedIDs.contains($0.id) }
         for id in deletedIDs {
             assetsByID.removeValue(forKey: id)
