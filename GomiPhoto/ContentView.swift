@@ -61,14 +61,20 @@ struct ContentView: View {
                     ToolbarItem(placement: .topBarLeading) {
                         Button(allVisibleSelected ? "選択解除" : "全て選択") {
                             if allVisibleSelected {
-                                store.deselectAll(in: category)
+                                // 解除したら通常モードに戻る
+                                store.clearSelection()
+                                isSelecting = false
                             } else {
                                 store.selectAll(in: category)
                             }
                         }
                     }
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button("完了") { isSelecting = false }
+                        Button("完了") {
+                            // 完了でも選択は残さず通常モードに戻る
+                            store.clearSelection()
+                            isSelecting = false
+                        }
                             .bold()
                     }
                 } else {
@@ -98,6 +104,8 @@ struct ContentView: View {
                     Task {
                         let count = await store.deleteSelected()
                         if count > 0 {
+                            // 削除したら選択モードも終わる
+                            isSelecting = false
                             deletedMessage = "\(count)枚を「最近削除した項目」へ移しました"
                         }
                     }
@@ -128,6 +136,11 @@ struct ContentView: View {
             if !enabled.contains(category), let first = store.visibleCategories.first {
                 category = first
             }
+        }
+        .onChange(of: isSelecting) { _, selecting in
+            // 選択モードを抜けたら、なぞり選択の途中状態も残さない
+            // （残るとスクロールが止まったままになる）
+            if !selecting { endDragSelect() }
         }
     }
 

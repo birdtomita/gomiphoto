@@ -339,6 +339,11 @@ final class ScanStore {
         selection.subtract(visibleCandidates(in: category).map(\.id))
     }
 
+    /// 選択を全部解除する（フォルダをまたいだ分も含む）
+    func clearSelection() {
+        selection = []
+    }
+
     /// なぞって選択で、範囲をまとめて差し替える
     func setSelection(_ ids: Set<String>) {
         selection = ids
@@ -365,7 +370,8 @@ final class ScanStore {
             cache.removeValue(forKey: id)
         }
         Self.saveCache(cache)
-        selection.subtract(deletedIDs)
+        // 削除したら選択は全部解除する（残った選択で「選択中」が続かないように）
+        selection = []
         return deletedIDs.count
     }
 
