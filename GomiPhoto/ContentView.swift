@@ -3,7 +3,8 @@ import SwiftUI
 import UIKit
 
 // MARK: - メイン画面
-// 上にカテゴリ、下に候補グリッド。写真アプリと同じ操作感にする:
+// 上にカテゴリ、下に候補グリッド（一覧はここフォトと同じ年月セクション分け）。
+// 写真アプリと同じ操作感にする:
 // 通常はタップで大きく表示、「選択」を押すと選択モードになり、
 // タップで複数選択（「全て選択」も可）し、下のバーからまとめて削除できる。
 // なぞり選択の自前ジェスチャは、スクロールと競合して選択モードで
@@ -146,7 +147,7 @@ struct ContentView: View {
             } else {
                 categoryBar
                 if isSelecting {
-                    Text("タップで選択できます。スクロールはそのままできます")
+                    Text("タップで選択できます。月の見出しからまとめて選択もできます")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -304,15 +305,54 @@ struct ContentView: View {
                 .padding(32)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
+                // ここフォトと同じく、単一のLazyVGrid＋Section（見出し固定）で
+                // 年月ごとに分ける。入れ子のグリッドは遅延生成が効きにくく重い。
                 ScrollView {
-                    LazyVGrid(columns: columns, spacing: 2) {
-                        ForEach(visible) { candidate in
-                            cell(candidate)
+                    LazyVGrid(columns: columns, spacing: 2, pinnedViews: [.sectionHeaders]) {
+                        ForEach(store.visibleSections(in: category)) { section in
+                            Section {
+                                ForEach(section.candidates) { candidate in
+                                    cell(candidate)
+                                }
+                            } header: {
+                                sectionHeader(section)
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    // 年月の見出し。スクロール中も上に固定される。
+    // 選択モードでは、その月分をまとめて選択／解除できる。
+    private func sectionHeader(_ section: CandidateSection) -> some View {
+        let ids = section.candidates.map(\.id)
+        let allSelected = !ids.isEmpty && ids.allSatisfy { store.selection.contains($0) }
+        return HStack(spacing: 8) {
+            Text(section.title)
+                .font(.headline)
+            Text("\(section.candidates.count)枚")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Spacer()
+            if isSelecting {
+                Button(allSelected
+                    ? (section.id == "unknown" ? "この分の選択を解除" : "この月の選択を解除")
+                    : (section.id == "unknown" ? "この分を選択" : "この月を選択")) {
+                    if allSelected {
+                        store.deselect(ids: ids)
+                    } else {
+                        store.select(ids: ids)
+                    }
+                }
+                .font(.subheadline)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.ultraThinMaterial)
     }
 
     private func cell(_ candidate: PhotoCandidate) -> some View {

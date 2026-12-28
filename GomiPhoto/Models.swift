@@ -229,6 +229,53 @@ struct PhotoCandidate: Identifiable, Equatable {
     }
 }
 
+// MARK: - 年月セクション
+// ここフォトの一覧と同じく、撮影した年月でセクション分けする。
+// 日付が分からない写真は最後に「日付不明」としてまとめる。
+struct CandidateSection: Identifiable, Equatable {
+    /// "2026-12" 形式。日付不明は "unknown"
+    let id: String
+    /// 見出しに出す文言（ここフォトと同じ "2026/12" 形式）
+    let title: String
+    let candidates: [PhotoCandidate]
+
+    /// 候補（撮影日の新しい順）を年月ごとにまとめる。
+    /// 並び順は入力のまま保ち、セクションも最初に現れた順に並ぶ。
+    static func sections(from candidates: [PhotoCandidate]) -> [CandidateSection] {
+        let calendar = Calendar.current
+        var order: [String] = []
+        var grouped: [String: [PhotoCandidate]] = [:]
+        var titles: [String: String] = [:]
+        for candidate in candidates {
+            let key: String
+            if let date = candidate.creationDate {
+                let parts = calendar.dateComponents([.year, .month], from: date)
+                let year = parts.year ?? 0
+                let month = parts.month ?? 0
+                key = String(format: "%04d-%02d", year, month)
+                titles[key] = String(format: "%d/%02d", year, month)
+            } else {
+                key = "unknown"
+                titles[key] = "日付不明"
+            }
+            if grouped[key] == nil { order.append(key) }
+            grouped[key, default: []].append(candidate)
+        }
+        // 日付不明は、途中に混ざっていても最後に置く
+        if let index = order.firstIndex(of: "unknown"), index != order.count - 1 {
+            order.remove(at: index)
+            order.append("unknown")
+        }
+        return order.map { key in
+            CandidateSection(
+                id: key,
+                title: titles[key] ?? key,
+                candidates: grouped[key] ?? []
+            )
+        }
+    }
+}
+
 // MARK: - 表示用フォーマット
 enum Format {
     static func fileSize(_ bytes: Int64) -> String {

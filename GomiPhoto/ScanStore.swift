@@ -44,6 +44,10 @@ final class ScanStore {
 
     /// カテゴリごとの候補（refreshDerived で作るキャッシュ）
     private(set) var visibleByCategory: [GarbageCategory: [PhotoCandidate]] = [:]
+    /// カテゴリごとの年月セクション（同じくキャッシュ）。
+    /// 画面を描くたびに年月分けをやり直すと、判定中に候補が増えるたび
+    /// メインスレッドが塞がるので、カテゴリ分けと一緒に1回だけ作る。
+    private(set) var sectionsByCategory: [GarbageCategory: [CandidateSection]] = [:]
     private var burstLeftoverCache: Set<String> = []
     private var candidateByID: [String: PhotoCandidate] = [:]
 
@@ -200,6 +204,8 @@ final class ScanStore {
             }
         }
         visibleByCategory = byCategory
+        // 一覧はここフォトと同じく年月セクションで出す
+        sectionsByCategory = byCategory.mapValues { CandidateSection.sections(from: $0) }
     }
 
     /// 連写の残りの写真ID（キャッシュ済み）
@@ -207,6 +213,11 @@ final class ScanStore {
 
     func visibleCandidates(in category: GarbageCategory) -> [PhotoCandidate] {
         visibleByCategory[category] ?? []
+    }
+
+    /// 年月セクション分けした候補（キャッシュ済み）
+    func visibleSections(in category: GarbageCategory) -> [CandidateSection] {
+        sectionsByCategory[category] ?? []
     }
 
     /// 詳細・読み上げ用の判定理由（連写の残り判定込み）
@@ -411,6 +422,16 @@ final class ScanStore {
 
     func deselectAll(in category: GarbageCategory) {
         selection.subtract(visibleCandidates(in: category).map(\.id))
+    }
+
+    /// 年月セクション分をまとめて選択する
+    func select(ids: [String]) {
+        selection.formUnion(ids)
+    }
+
+    /// 年月セクション分の選択をまとめて解除する
+    func deselect(ids: [String]) {
+        selection.subtract(ids)
     }
 
     /// 選択を全部解除する（フォルダをまたいだ分も含む）
