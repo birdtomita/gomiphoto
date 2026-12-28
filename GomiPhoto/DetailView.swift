@@ -10,9 +10,15 @@ struct DetailView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 16) {
-                ThumbnailView(asset: store.asset(for: candidate.id), targetSize: 1200)
-                    .aspectRatio(contentMode: .fit)
-                    .frame(maxHeight: 460)
+                // 元の縦横比で全体を表示する（パノラマも横長で確認できる）
+                ThumbnailView(asset: store.asset(for: candidate.id), targetSize: 1200, contentMode: .fit)
+                    .aspectRatio(
+                        candidate.pixelHeight > 0
+                            ? CGFloat(candidate.pixelWidth) / CGFloat(candidate.pixelHeight)
+                            : 1,
+                        contentMode: .fit
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: 460)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
 
                 VStack(alignment: .leading, spacing: 6) {

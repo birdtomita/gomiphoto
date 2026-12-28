@@ -8,23 +8,27 @@ import UIKit
 struct ThumbnailView: View {
     let asset: PHAsset?
     var targetSize: CGFloat = 300
+    /// 一覧は fill（枠いっぱい）、詳細は fit（パノラマも全体が見える）
+    var contentMode: ContentMode = .fill
 
     @State private var image: UIImage?
     @State private var failed = false
 
     var body: some View {
-        ZStack {
-            Color.secondary.opacity(0.15)
-            if let image {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-            } else if failed {
-                Image(systemName: "icloud.and.arrow.down")
-                    .foregroundStyle(.secondary)
+        // 枠の大きさは呼び出し側が決める。画像は overlay に置くので、
+        // パノラマのような横長画像でも枠を押し広げてレイアウトを崩さない。
+        Color.secondary.opacity(0.15)
+            .overlay {
+                if let image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .aspectRatio(contentMode: contentMode)
+                } else if failed {
+                    Image(systemName: "icloud.and.arrow.down")
+                        .foregroundStyle(.secondary)
+                }
             }
-        }
-        .clipped()
+            .clipped()
         .task(id: asset?.localIdentifier) {
             await load()
         }
@@ -45,7 +49,7 @@ struct ThumbnailView: View {
             PHImageManager.default().requestImage(
                 for: asset,
                 targetSize: CGSize(width: targetSize, height: targetSize),
-                contentMode: .aspectFill,
+                contentMode: contentMode == .fit ? .aspectFit : .aspectFill,
                 options: options
             ) { image, info in
                 let isDegraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false

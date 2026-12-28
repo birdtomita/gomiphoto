@@ -392,7 +392,15 @@ struct ContentView: View {
             }
         }
         .overlay(alignment: .bottomLeading) {
-            if candidate.isVideo {
+            if candidate.isPanorama {
+                Label("パノラマ", systemImage: "pano")
+                    .font(.caption2.bold())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(.black.opacity(0.55), in: Capsule())
+                    .padding(4)
+            } else if candidate.isVideo {
                 Label(Format.duration(candidate.duration), systemImage: "play.fill")
                     .font(.caption2.bold())
                     .foregroundStyle(.white)
