@@ -31,6 +31,9 @@ struct ContentView: View {
     @State private var dragSelects = true
     @State private var dragCancelled = false // 縦ドラッグはスクロールに譲る
     @State private var lastDragEndedAt: Date?
+    // ドラッグが途中でキャンセルされても状態が残らないよう、GestureStateで追う
+    // （残ると scrollDisabled が効きっぱなしになり、スクロールできなくなる）
+    @GestureState private var dragGestureActive = false
 
     private let columns = [GridItem(.adaptive(minimum: 104), spacing: 2)]
 
@@ -333,9 +336,13 @@ struct ContentView: View {
                         }
                     }
                     .coordinateSpace(name: "candidateGrid")
-                    // 選択モード中は、ドラッグでなぞった範囲をまとめて選択／解除する。
-                    // なぞっている間はスクロールを止めて、指の動きを選択に使う。
+                    // 選択モード中は、横ドラッグでなぞった範囲をまとめて選択／解除する。
+                    // 縦ドラッグはスクロール。方向が決まるまではどちらも奪わない。
                     .simultaneousGesture(isSelecting ? dragSelectGesture(visible: visible) : nil)
+                    .onChange(of: dragGestureActive) { _, active in
+                        // 指を離した／システムにキャンセルされたら、必ず後始末する
+                        if !active { endDragSelect() }
+                    }
                     .onPreferenceChange(CellFramePreferenceKey.self) { frames in
                         cellFrames = frames
                     }
@@ -431,14 +438,28 @@ struct ContentView: View {
     // 連続した範囲が対象で、指を戻すと範囲も縮む。
     private func dragSelectGesture(visible: [PhotoCandidate]) -> some Gesture {
         DragGesture(minimumDistance: 8, coordinateSpace: .named("candidateGrid"))
+            .updating($dragGestureActive) { _, state, _ in
+                state = true
+            }
             .onChanged { value in
                 if dragCancelled { return }
                 if dragStartID == nil {
-                    // 縦に大きく動いたらスクロールとして扱い、選択はしない
+                    // 方向が決まるまでは選択を始めない（＝スクロールを止めない）。
+                    // 以前は動き始めの数ptで選択として確定し、scrollDisabled が
+                    // 効いて縦スクロールまで止まっていた。
                     let dx = abs(value.translation.width)
                     let dy = abs(value.translation.height)
-                    if dy > 12, dy > dx * 1.5 {
+                    let distance = hypot(dx, dy)
+                    // 縦が優勢ならスクロールに譲る
+                    if dy > 10, dy > dx * 1.4 {
                         dragCancelled = true
+                        return
+                    }
+                    // 横が優勢になって初めてなぞり選択を始める。
+                    // 斜めで決まらないときは、十分動いた時点で大きい方に寄せる。
+                    let horizontalDominant = dx > 14 && dx > dy * 1.4
+                    guard horizontalDominant || (distance > 32 && dx >= dy) else {
+                        if distance > 32 { dragCancelled = true }
                         return
                     }
                     guard let startID = candidateID(at: value.startLocation, visible: visible) else {
@@ -462,11 +483,16 @@ struct ContentView: View {
                 )
             }
             .onEnded { _ in
-                if dragStartID != nil { lastDragEndedAt = Date() }
-                dragStartID = nil
-                dragBaseSelection = []
-                dragCancelled = false
+                endDragSelect()
             }
+    }
+
+    /// なぞり選択の後始末。指離しでもキャンセルでも必ずここを通す。
+    private func endDragSelect() {
+        if dragStartID != nil { lastDragEndedAt = Date() }
+        dragStartID = nil
+        dragBaseSelection = []
+        dragCancelled = false
     }
 
     /// 指の位置にあるセル。セルの隙間なら、一番近いセルを返す。
