@@ -269,16 +269,28 @@ struct PhotoCandidate: Identifiable, Equatable {
 // （dHash）で「ほぼ同じ絵」を拾う。
 // 全写真同士を比べると重くなるので、比べるのは同じ日に撮った分だけ。
 // 指紋同士の比較自体はビット演算だけなので、同じ日に何千枚あっても軽い。
+/// 重複グループの情報（余った方から、残す想定の1枚を引くため）。
+/// 詳細画面で候補と残す想定を並べて見比べられるようにする。
+/// 候補だけ見せると「本当に同じか（違う写真ではないか）」判断できないため。
+struct DuplicateGroupInfo: Equatable {
+    /// 残す想定の1枚（グループで一番大きい方）の写真ID
+    let keeperID: String
+    /// グループ全員の写真ID（残す想定が先頭）
+    let memberIDs: [String]
+
+    var groupCount: Int { memberIDs.count }
+}
+
 enum DuplicateDetector {
 
-    /// 重複グループの中で「余った方」の写真IDと、そのグループの枚数。
+    /// 重複グループの中で「余った方」の写真IDと、そのグループの情報。
     /// グループで一番大きい（画素数→容量→シャープさの順）1枚は残す想定で
     /// 候補に入れない。全部選んで消しても1枚残るようにするため。
     static func leftovers(
         from candidates: [PhotoCandidate],
         maxHashDistance: Int,
         calendar: Calendar = .current
-    ) -> [String: Int] {
+    ) -> [String: DuplicateGroupInfo] {
         // 同じ日ごとに分ける。日付不明・動画・指紋なしは対象外
         var byDay: [Date: [PhotoCandidate]] = [:]
         for candidate in candidates {
@@ -288,7 +300,7 @@ enum DuplicateDetector {
             byDay[calendar.startOfDay(for: date), default: []].append(candidate)
         }
 
-        var result: [String: Int] = [:]
+        var result: [String: DuplicateGroupInfo] = [:]
         for sameDay in byDay.values where sameDay.count > 1 {
             // 大きい方から順に、既にあるグループの代表（そのグループで
             // 一番大きい1枚）と似ていればそのグループへ、なければ新しい
@@ -320,8 +332,14 @@ enum DuplicateDetector {
                 }
             }
             for group in groups where group.count > 1 {
+                // group[0] が残す想定（大きい順に並べた先頭）。
+                // 詳細画面で並べて見比べられるよう、グループ全員を渡す
+                let info = DuplicateGroupInfo(
+                    keeperID: group[0].id,
+                    memberIDs: group.map(\.id)
+                )
                 for leftover in group.dropFirst() {
-                    result[leftover.id] = group.count
+                    result[leftover.id] = info
                 }
             }
         }

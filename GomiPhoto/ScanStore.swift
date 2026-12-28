@@ -49,8 +49,9 @@ final class ScanStore {
     /// メインスレッドが塞がるので、カテゴリ分けと一緒に1回だけ作る。
     private(set) var sectionsByCategory: [GarbageCategory: [CandidateSection]] = [:]
     private var burstLeftoverCache: Set<String> = []
-    /// 重複候補（同じ日の似た写真の余った方）のID → グループの枚数
-    private var duplicateCache: [String: Int] = [:]
+    /// 重複候補（同じ日の似た写真の余った方）のID → グループの情報
+    /// （残す想定の1枚とグループ全員。詳細画面で見比べるため）
+    private var duplicateCache: [String: DuplicateGroupInfo] = [:]
     private var candidateByID: [String: PhotoCandidate] = [:]
 
     // 選択中の写真ID
@@ -255,8 +256,20 @@ final class ScanStore {
             thresholds: thresholds,
             isBurstLeftover: burstLeftoverCache.contains(candidate.id),
             isDuplicate: duplicateCache[candidate.id] != nil,
-            duplicateGroupCount: duplicateCache[candidate.id] ?? 0
+            duplicateGroupCount: duplicateCache[candidate.id]?.groupCount ?? 0
         )
+    }
+
+    /// 重複候補なら、そのグループの情報（残す想定の1枚・全員）。
+    /// 詳細画面で候補と残す想定を並べて見比べるために使う
+    /// （候補だけでは「違う写真ではないか」判断できないため）。
+    func duplicateInfo(for candidate: PhotoCandidate) -> DuplicateGroupInfo? {
+        duplicateCache[candidate.id]
+    }
+
+    /// IDから判定済みの写真を引く（重複グループの相手を表示するため）
+    func candidate(for id: String) -> PhotoCandidate? {
+        candidateByID[id]
     }
 
     func count(in category: GarbageCategory) -> Int {
