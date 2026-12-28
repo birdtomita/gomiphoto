@@ -13,9 +13,17 @@ import Vision
 // 重い処理なので、呼び出し側はバックグラウンドで回すこと。
 enum PhotoAnalyzer {
 
+    /// 判定に使う画像の大きさ（長辺）。512から256に小さくして高速化した。
+    /// ブレ（160に縮小）・指写り（80）・重複の指紋（9x8）は元々小さい画像で
+    /// 計算するので影響は小さく、主にVisionの人物・動物検出が
+    /// 小さく写った被写体を見落としやすくなる可能性がある（試しに小さくした）。
+    private static let analysisImageSize: CGFloat = 256
+    /// 指紋だけ作るときの画像の大きさ。指紋自体は9x8なので64で十分
+    private static let fingerprintImageSize: CGFloat = 64
+
     /// PHAsset を判定する。画像が取れない（iCloud未ダウンロード等）場合は nil。
     static func analyze(asset: PHAsset) -> AnalysisResult? {
-        guard let cgImage = requestCGImage(asset: asset, targetSize: 512) else {
+        guard let cgImage = requestCGImage(asset: asset, targetSize: analysisImageSize) else {
             return nil
         }
         let hasSubject = detectSubject(in: cgImage)
@@ -37,7 +45,7 @@ enum PhotoAnalyzer {
     /// Vision の判定はやり直さず、小さい画像だけ読むので軽い。
     /// 画像が取れない（iCloud未ダウンロード等）場合は nil。
     static func fingerprintOnly(asset: PHAsset) -> (hash: UInt64, averageColor: UInt32)? {
-        guard let cgImage = requestCGImage(asset: asset, targetSize: 128) else {
+        guard let cgImage = requestCGImage(asset: asset, targetSize: fingerprintImageSize) else {
             return nil
         }
         return fingerprint(cgImage: cgImage)
