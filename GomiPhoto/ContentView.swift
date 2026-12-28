@@ -160,6 +160,9 @@ struct ContentView: View {
     // MARK: メイン
     private var mainContent: some View {
         VStack(spacing: 0) {
+            // 判定の進捗は、フォルダ表示の有無にかかわらず常に見える場所に出す。
+            // 判定中でも下の一覧はそのまま操作できる（候補は増えていく）。
+            scanStatus
             if store.visibleCategories.isEmpty {
                 noFolderView
             } else {
@@ -171,9 +174,6 @@ struct ContentView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 12)
                         .padding(.bottom, 4)
-                }
-                if store.isScanning {
-                    scanProgress
                 }
                 grid
             }
@@ -236,23 +236,72 @@ struct ContentView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private var scanProgress: some View {
-        VStack(spacing: 4) {
-            ProgressView(
-                value: Double(store.scannedCount),
-                total: Double(max(store.totalCount, 1))
-            )
-            HStack {
-                Text("判定中… \(store.scannedCount) / \(store.totalCount)枚")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button("止める") { store.cancelScan() }
-                    .font(.caption)
+    // MARK: 判定の進捗
+    // 「全部で何枚中、何枚調べたか」を大きく出す。判定中・止めた後・完了後で
+    // 文言を変え、終わったのか途中なのかが一目で分かるようにする。
+    @ViewBuilder
+    private var scanStatus: some View {
+        if store.isScanning {
+            VStack(spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Label("判定中", systemImage: "magnifyingglass")
+                        .font(.subheadline.bold())
+                    Spacer()
+                    Text("\(store.scannedCount.formatted()) / \(store.totalCount.formatted())枚")
+                        .font(.headline)
+                        .monospacedDigit()
+                    Text("(\(Int((store.scanProgressFraction * 100).rounded()))%)")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+                ProgressView(value: store.scanProgressFraction)
+                    .progressViewStyle(.linear)
+                HStack(spacing: 8) {
+                    Text("残り\(store.remainingCount.formatted())枚 ・ 判定中でも操作できます")
+                    Spacer()
+                    Button("止める") { store.cancelScan() }
+                        .font(.subheadline)
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(Color.secondary.opacity(0.12))
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("判定中、\(store.totalCount)枚中\(store.scannedCount)枚を調べました")
+        } else if store.wasScanCancelled, store.totalCount > 0 {
+            HStack(spacing: 8) {
+                Image(systemName: "pause.circle")
+                    .foregroundStyle(.secondary)
+                Text("判定を止めました \(store.scannedCount.formatted()) / \(store.totalCount.formatted())枚")
+                    .font(.subheadline)
+                    .monospacedDigit()
+                Spacer()
+                Button("続きを判定") { store.startScan() }
+                    .font(.subheadline)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Color.secondary.opacity(0.12))
+        } else if store.hasScannedOnce, store.totalCount > 0 {
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+                if store.skippedCount > 0 {
+                    Text("判定完了 \(store.totalCount.formatted())枚（\(store.skippedCount.formatted())枚は判定できず）")
+                } else {
+                    Text("判定完了 \(store.totalCount.formatted())枚")
+                }
+                Spacer()
+            }
+            .font(.subheadline)
+            .monospacedDigit()
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Color.secondary.opacity(0.12))
         }
-        .padding(.horizontal, 12)
-        .padding(.bottom, 8)
     }
 
     private var grid: some View {

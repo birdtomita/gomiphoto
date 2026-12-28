@@ -20,6 +20,18 @@ final class ScanStore {
     var totalCount = 0
     var skippedCount = 0 // iCloud未ダウンロード等で判定できなかった枚数
     var hasScannedOnce = false
+    var wasScanCancelled = false // 途中で止めたとき、止めた位置を画面に残す
+
+    /// 判定の進み具合（0.0〜1.0）。全部で何枚中、何枚調べたか。
+    var scanProgressFraction: Double {
+        guard totalCount > 0 else { return 0 }
+        return min(1, Double(scannedCount) / Double(totalCount))
+    }
+
+    /// まだ調べていない枚数
+    var remainingCount: Int {
+        max(0, totalCount - scannedCount)
+    }
 
     // 判定済みの全写真（候補かどうかは表示時にしきい値で決める）
     var candidates: [PhotoCandidate] = []
@@ -178,6 +190,7 @@ final class ScanStore {
     func startScan() {
         guard canAccessLibrary, !isScanning else { return }
         isScanning = true
+        wasScanCancelled = false
         scannedCount = 0
         skippedCount = 0
 
@@ -275,7 +288,11 @@ final class ScanStore {
                 for (id, result) in finalCache { self.cache[id] = result }
                 Self.saveCache(self.cache)
                 self.isScanning = false
-                if !cancelled { self.hasScannedOnce = true }
+                self.wasScanCancelled = cancelled
+                if !cancelled {
+                    self.hasScannedOnce = true
+                    self.scannedCount = self.totalCount
+                }
             }
         }
     }
