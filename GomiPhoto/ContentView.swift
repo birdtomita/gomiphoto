@@ -11,12 +11,25 @@ private struct CellFramePreferenceKey: PreferenceKey {
     }
 }
 
-// セルの枠の置き場。@State の辞書に入れると、スクロールで新しいセルが
-// 現れるたび・判定中に候補が増えるたびに枠が変わって画面全体が描き直され、
-// スクロール自体と競合して止まってしまう。枠は描画には使わないので、
-// 画面を更新しない箱に入れて、なぞり選択のときだけ読む。
-private final class CellFrameBox {
+// なぞり選択の途中状態の置き場。描画には使わないものを @State に入れると、
+// 書き換えるたびに画面全体が描き直され、進行中のスクロールが止まってしまう。
+// 実際、選択モードでは次の2つがスクロール中に書き換わっていた:
+//   ・セルの枠（スクロールで新しいセルが現れるたびに変わる）
+//   ・「縦ドラッグなので譲る」という判定（縦に動かし始めた直後に立つ）
+// どちらも選択モードでしか起きないため、判定中でなくても選択モードだけ
+// スクロールできなくなっていた。描画に要らない状態はこの箱に入れ、
+// 画面を更新しない。@State に残すのは、スクロールを止めるかどうかに
+// 直接効く dragStartID だけ（横ドラッグと決まったときに1回変わる）。
+private final class DragSelectBox {
     var frames: [String: CGRect] = [:]
+    /// 縦ドラッグと判定してスクロールに譲ったか
+    var cancelled = false
+    /// なぞり始め時点の選択と、選ぶ方向（選択／解除）
+    var baseSelection: Set<String> = []
+    var selects = true
+    /// 今のドラッグの開始位置。変わったら新しいドラッグとして状態を戻す
+    /// （前のドラッグの後始末が漏れても、次の操作に残らないように）
+    var startLocation: CGPoint?
 }
 
 // MARK: - メイン画面
@@ -32,12 +45,9 @@ struct ContentView: View {
     @State private var deletedMessage: String?
     // 写真アプリ式の選択モード
     @State private var isSelecting = false
-    // なぞって選択の途中状態（開始セル・開始時点の選択・選ぶ方向）
-    @State private var cellFrameBox = CellFrameBox()
+    // なぞって選択の途中状態。描画に要らない分は箱に入れる（上の説明参照）
+    @State private var dragBox = DragSelectBox()
     @State private var dragStartID: String?
-    @State private var dragBaseSelection: Set<String> = []
-    @State private var dragSelects = true
-    @State private var dragCancelled = false // 縦ドラッグはスクロールに譲る
     @State private var lastDragEndedAt: Date?
     // ドラッグが途中でキャンセルされても状態が残らないよう、GestureStateで追う
     // （残ると scrollDisabled が効きっぱなしになり、スクロールできなくなる）
@@ -366,7 +376,7 @@ struct ContentView: View {
                     }
                     .onPreferenceChange(CellFramePreferenceKey.self) { frames in
                         // 箱に入れるだけ。画面の再描画は起こさない
-                        cellFrameBox.frames = frames
+                        dragBox.frames = frames
                     }
                 }
                 // なぞり選択の最中だけスクロールを止める。
@@ -478,8 +488,15 @@ struct ContentView: View {
                 state = true
             }
             .onChanged { value in
-                if dragCancelled { return }
-                let visible = store.visibleCandidates(in: category)
+                // 開始位置が変わっていたら新しいドラッグ。前の後始末が
+                // 漏れていても、ここで必ず戻す（残るとスクロールが止まる）。
+                if dragBox.startLocation != value.startLocation {
+                    dragBox.startLocation = value.startLocation
+                    dragBox.cancelled = false
+                    dragBox.baseSelection = []
+                    if dragStartID != nil { dragStartID = nil }
+                }
+                if dragBox.cancelled { return }
                 if dragStartID == nil {
                     // 方向が決まるまでは選択を始めない（＝スクロールを止めない）。
                     // 以前は動き始めの数ptで選択として確定し、scrollDisabled が
@@ -489,34 +506,35 @@ struct ContentView: View {
                     let distance = hypot(dx, dy)
                     // 縦が優勢ならスクロールに譲る
                     if dy > 10, dy > dx * 1.4 {
-                        dragCancelled = true
+                        dragBox.cancelled = true
                         return
                     }
                     // 横が優勢になって初めてなぞり選択を始める。
                     // 斜めで決まらないときは、十分動いた時点で大きい方に寄せる。
                     let horizontalDominant = dx > 14 && dx > dy * 1.4
                     guard horizontalDominant || (distance > 32 && dx >= dy) else {
-                        if distance > 32 { dragCancelled = true }
+                        if distance > 32 { dragBox.cancelled = true }
                         return
                     }
-                    guard let startID = candidateID(at: value.startLocation, visible: visible) else {
+                    guard let startID = candidateID(at: value.startLocation) else {
                         return
                     }
                     dragStartID = startID
-                    dragBaseSelection = store.selection
-                    dragSelects = !store.selection.contains(startID)
+                    dragBox.baseSelection = store.selection
+                    dragBox.selects = !store.selection.contains(startID)
                 }
+                let visible = store.visibleCandidates(in: category)
                 guard let startID = dragStartID,
                       let startIndex = visible.firstIndex(where: { $0.id == startID }),
-                      let currentID = candidateID(at: value.location, visible: visible),
+                      let currentID = candidateID(at: value.location),
                       let currentIndex = visible.firstIndex(where: { $0.id == currentID })
                 else { return }
                 let range = visible[min(startIndex, currentIndex)...max(startIndex, currentIndex)]
                 let rangeIDs = Set(range.map(\.id))
                 store.setSelection(
-                    dragSelects
-                        ? dragBaseSelection.union(rangeIDs)
-                        : dragBaseSelection.subtracting(rangeIDs)
+                    dragBox.selects
+                        ? dragBox.baseSelection.union(rangeIDs)
+                        : dragBox.baseSelection.subtracting(rangeIDs)
                 )
             }
             .onEnded { _ in
@@ -528,21 +546,23 @@ struct ContentView: View {
     private func endDragSelect() {
         if dragStartID != nil { lastDragEndedAt = Date() }
         dragStartID = nil
-        dragBaseSelection = []
-        dragCancelled = false
+        dragBox.baseSelection = []
+        dragBox.cancelled = false
+        dragBox.startLocation = nil
     }
 
     /// 指の位置にあるセル。セルの隙間なら、一番近いセルを返す。
-    private func candidateID(at point: CGPoint, visible: [PhotoCandidate]) -> String? {
+    /// 枠が集まっているのは画面に出ているセルだけなので、それだけ見る
+    /// （候補全件を指の動きのたびに走査しない）。
+    private func candidateID(at point: CGPoint) -> String? {
         var nearest: (id: String, distance: CGFloat)?
-        for candidate in visible {
-            guard let frame = cellFrameBox.frames[candidate.id] else { continue }
-            if frame.contains(point) { return candidate.id }
+        for (id, frame) in dragBox.frames {
+            if frame.contains(point) { return id }
             let dx = frame.midX - point.x
             let dy = frame.midY - point.y
             let distance = dx * dx + dy * dy
             if nearest == nil || distance < nearest!.distance {
-                nearest = (candidate.id, distance)
+                nearest = (id, distance)
             }
         }
         return nearest?.id
