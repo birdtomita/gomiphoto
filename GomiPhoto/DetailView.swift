@@ -10,16 +10,26 @@ struct DetailView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 16) {
-                // 元の縦横比で全体を表示する（パノラマも横長で確認できる）
-                ThumbnailView(asset: store.asset(for: candidate.id), targetSize: 1200, contentMode: .fit)
-                    .aspectRatio(
-                        candidate.pixelHeight > 0
+                // 動画はその場で再生して確認できる。写真は元の縦横比で
+                // 全体を表示する（パノラマも横長で確認できる）
+                if candidate.isVideo {
+                    VideoPreviewView(
+                        asset: store.asset(for: candidate.id),
+                        aspectRatio: candidate.pixelHeight > 0
                             ? CGFloat(candidate.pixelWidth) / CGFloat(candidate.pixelHeight)
-                            : 1,
-                        contentMode: .fit
+                            : 16.0 / 9.0
                     )
-                    .frame(maxWidth: .infinity, maxHeight: 460)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                } else {
+                    ThumbnailView(asset: store.asset(for: candidate.id), targetSize: 1200, contentMode: .fit)
+                        .aspectRatio(
+                            candidate.pixelHeight > 0
+                                ? CGFloat(candidate.pixelWidth) / CGFloat(candidate.pixelHeight)
+                                : 1,
+                            contentMode: .fit
+                        )
+                        .frame(maxWidth: .infinity, maxHeight: 460)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                }
 
                 VStack(alignment: .leading, spacing: 6) {
                     Label(
