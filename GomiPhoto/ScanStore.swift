@@ -102,7 +102,7 @@ final class ScanStore {
     // MARK: - 権限
     func requestAuthorization() {
         PHPhotoLibrary.requestAuthorization(for: .readWrite) { [weak self] status in
-            Task { @MainActor in
+            Task { @MainActor [weak self] in
                 self?.authorization = status
                 if status == .authorized || status == .limited {
                     self?.startScan()

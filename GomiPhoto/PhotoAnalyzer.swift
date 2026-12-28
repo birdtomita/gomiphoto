@@ -55,7 +55,7 @@ enum PhotoAnalyzer {
     private static func detectSubject(in cgImage: CGImage) -> Bool {
         let humanRequest = VNDetectHumanRectanglesRequest()
         let faceRequest = VNDetectFaceRectanglesRequest()
-        let animalRequest = VNDetectAnimalRectanglesRequest()
+        let animalRequest = VNRecognizeAnimalsRequest()
         let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
         do {
             try handler.perform([humanRequest, faceRequest, animalRequest])
