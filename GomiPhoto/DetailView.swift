@@ -3,7 +3,7 @@ import SwiftUI
 // MARK: - 詳細画面
 // 大きく見て、判定理由を確認してから「選択」「残す」を決める。
 struct DetailView: View {
-    @ObservedObject var store: ScanStore
+    var store: ScanStore
     let candidate: PhotoCandidate
     @Environment(\.dismiss) private var dismiss
 

@@ -6,7 +6,7 @@ import UIKit
 // 上にカテゴリ、下に候補グリッド。タップで選択、長押し（または詳細ボタン）で
 // 大きく見てから決められる。選択したら下のバーからまとめて削除。
 struct ContentView: View {
-    @StateObject private var store = ScanStore()
+    @State private var store = ScanStore()
     @State private var category: GarbageCategory = .noPerson
     @State private var detailCandidate: PhotoCandidate?
     @State private var showSettings = false

@@ -4,7 +4,7 @@ import SwiftUI
 // しきい値の調整（再スキャンなしで一覧に反映）、再スキャン、
 // 「残す」リストのリセット、バージョン表示。
 struct SettingsView: View {
-    @ObservedObject var store: ScanStore
+    @Bindable var store: ScanStore
     @Environment(\.dismiss) private var dismiss
 
     private var versionText: String {

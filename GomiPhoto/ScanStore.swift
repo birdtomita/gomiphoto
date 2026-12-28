@@ -1,48 +1,51 @@
 import Foundation
+import Observation
 import Photos
-import SwiftUI
 
 // MARK: - アプリ全体の状態
 // 写真ライブラリの読み込み、スキャン（判定）、キャッシュ、
 // 「残す」除外リスト、まとめて削除を担当する。
+// @Observable（iOS 17+）を使う。@MainActor クラスは ObservableObject に
+// 準拠できないため、@Published / @ObservedObject は使わない。
 @MainActor
-final class ScanStore: ObservableObject {
+@Observable
+final class ScanStore {
 
     // 権限
-    @Published var authorization: PHAuthorizationStatus = .notDetermined
+    var authorization: PHAuthorizationStatus = .notDetermined
 
     // スキャン状態
-    @Published var isScanning = false
-    @Published var scannedCount = 0
-    @Published var totalCount = 0
-    @Published var skippedCount = 0 // iCloud未ダウンロード等で判定できなかった枚数
-    @Published var hasScannedOnce = false
+    var isScanning = false
+    var scannedCount = 0
+    var totalCount = 0
+    var skippedCount = 0 // iCloud未ダウンロード等で判定できなかった枚数
+    var hasScannedOnce = false
 
     // 判定済みの全写真（候補かどうかは表示時にしきい値で決める）
-    @Published var candidates: [PhotoCandidate] = []
+    var candidates: [PhotoCandidate] = []
 
     // 選択中の写真ID
-    @Published var selection: Set<String> = []
+    var selection: Set<String> = []
 
     // しきい値（設定画面で調整。変えても再スキャン不要）
-    @Published var blurThreshold: Double {
+    var blurThreshold: Double {
         didSet { UserDefaults.standard.set(blurThreshold, forKey: "blurThreshold") }
     }
-    @Published var darkThreshold: Double {
+    var darkThreshold: Double {
         didSet { UserDefaults.standard.set(darkThreshold, forKey: "darkThreshold") }
     }
     /// 大きい動画とみなす容量（MB）
-    @Published var largeVideoMB: Int {
+    var largeVideoMB: Int {
         didSet { UserDefaults.standard.set(largeVideoMB, forKey: "largeVideoMB") }
     }
     /// 古いスクショとみなす日数
-    @Published var oldScreenshotDays: Int {
+    var oldScreenshotDays: Int {
         didSet { UserDefaults.standard.set(oldScreenshotDays, forKey: "oldScreenshotDays") }
     }
 
     // 表示するフォルダ（カテゴリ）。設定のスイッチで切り替える。
     // オフのフォルダは隠すだけで、判定自体は続ける。
-    @Published var enabledCategories: Set<GarbageCategory> {
+    var enabledCategories: Set<GarbageCategory> {
         didSet {
             UserDefaults.standard.set(
                 enabledCategories.map(\.key).sorted(), forKey: "enabledCategories"
@@ -74,11 +77,11 @@ final class ScanStore: ObservableObject {
     }
 
     // 「残す」と決めた写真（候補に出さない）
-    @Published private(set) var keptIDs: Set<String> = []
+    private(set) var keptIDs: Set<String> = []
 
     private var assetsByID: [String: PHAsset] = [:]
-    private var cache: [String: AnalysisResult] = [:]
-    private var scanTask: Task<Void, Never>?
+    @ObservationIgnored private var cache: [String: AnalysisResult] = [:]
+    @ObservationIgnored private var scanTask: Task<Void, Never>?
 
     init() {
         let defaults = UserDefaults.standard
