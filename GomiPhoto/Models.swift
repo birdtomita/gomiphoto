@@ -138,7 +138,7 @@ enum GarbageCategory: String, CaseIterable, Identifiable {
         case .blur: return "ピントが合っていない・手ブレした写真"
         case .exposure: return "真っ暗、または真っ白に飛んだ写真"
         case .finger: return "端に指が写り込んだ写真"
-        case .duplicate: return "同じ日に撮った似た写真の、余った方"
+        case .duplicate: return "同じ日に撮った似た写真の、余った方（動画は対象外）"
         case .burstLeftover: return "連写の中で選ばれなかった写真"
         case .largeVideo: return "容量の大きい動画"
         case .oldScreenshot: return "撮ってから日が経ったスクリーンショット"
@@ -263,7 +263,7 @@ struct PhotoCandidate: Identifiable, Equatable {
     }
 }
 
-// MARK: - 重複候補の判定（同じ日付の似た画像だけ）
+// MARK: - 重複候補の判定（同じ日付の似た画像だけ。動画は対象外）
 // 写真アプリの重複判定は厳しく、圧縮率が違うだけの同じ絵
 // （例: 242x250 で 22KB と 36KB）が残ってしまう。ここでは画像の指紋
 // （dHash）で「ほぼ同じ絵」を拾う。

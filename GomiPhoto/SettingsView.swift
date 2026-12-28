@@ -59,7 +59,7 @@ struct SettingsView: View {
                         Text("ふつう").tag(6)
                         Text("ゆるめ（似た構図も）").tag(10)
                     }
-                    Text("重複は同じ日に撮った写真同士だけ比べます。圧縮率が違うだけの同じ絵も拾います。一番大きい1枚は残す想定で候補に入れません。")
+                    Text("重複は画像だけが対象で、同じ日に撮った写真同士だけ比べます（動画は対象外）。圧縮率が違うだけの同じ絵も拾います。一番大きい1枚は残す想定で候補に入れません。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Picker("古いスクショとみなす日数", selection: $store.oldScreenshotDays) {
