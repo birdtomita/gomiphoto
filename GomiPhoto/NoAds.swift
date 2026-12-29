@@ -150,7 +150,7 @@ struct NoAdsSection: View {
                 Label("広告は表示されません", systemImage: "checkmark.seal.fill")
                     .foregroundStyle(.green)
             } else {
-                Text("一覧の下のバナー広告と、削除のあとに出る全画面広告を消します。機能は無料のまま使えます。")
+                Text("一覧の下のバナー広告、起動時の広告、削除のあとに出る全画面広告を消します。機能は無料のまま使えます。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                 purchaseButton

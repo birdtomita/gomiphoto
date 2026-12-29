@@ -4,8 +4,10 @@ import GoogleMobileAds
 import AppTrackingTransparency
 
 // MARK: - 広告（AdMob）
-// 一覧画面の下にバナー、削除が終わった区切りに全画面広告を出す。
-// 起動時広告は出さない（2026-12-29に本人が決定）。
+// 一覧画面の下にバナー、削除が終わった区切りに全画面広告、
+// 起動時（フォアグラウンド復帰時）にアプリ起動時広告を出す。
+// 起動時広告は初回起動では出さず、判定中・選択中・削除中も出さない。
+// 「前回から4時間」のような長い間隔条件は付けない（2026-12-29に本人が決定）。
 // 設定画面・詳細画面には出さない。広告削除を買った人には開始自体しない。
 
 /// AdMobのIDはここ1か所にまとめる（本番ID）。
@@ -17,6 +19,10 @@ enum AdConfig {
     static let bannerUnitID = "ca-app-pub-8881836167126581/3801264033"
     /// 全画面（インタースティシャル）のユニットID（削除後用）
     static let interstitialUnitID = "ca-app-pub-8881836167126581/4930512875"
+    /// アプリ起動時広告のユニットID
+    static let appOpenUnitID = "ca-app-pub-8881836167126581/6243594541"
+    /// 起動時広告の連発防止（秒）。短時間の復帰で続けて出さないだけの短い間隔
+    static let appOpenMinInterval: TimeInterval = 60
     /// 全画面広告は1日最大3回まで
     static let interstitialDailyLimit = 3
     /// 全画面広告の最低間隔（秒）。削除のたびに続けて出さない
@@ -35,6 +41,18 @@ final class AdManager: NSObject, ObservableObject {
 
     private var interstitial: InterstitialAd?
     private var isLoadingInterstitial = false
+    private var appOpenAd: AppOpenAd?
+    private var isLoadingAppOpen = false
+    /// 起動直後など、読み込みが終わったら出したい状態か
+    private var wantsAppOpen = false
+    /// 選択中・削除中など、起動時広告を出してはいけない状態か（画面側が更新する）。
+    /// この状態で復帰したら、その回の起動時広告は見送る
+    var isAppOpenBlocked = false
+    /// 判定中か（画面側が更新する）。判定が終わるまで起動時広告を待たせる
+    /// （起動直後は自動で判定が始まるため、そのままでは一生出ない）
+    var isAppOpenBlockedByScan = false
+    private var lastAppOpenShownAt: Date?
+    private let hasLaunchedKey = "ads.hasLaunchedBefore"
 
     private let countKey = "ads.interstitialCount"
     private let countDateKey = "ads.interstitialCountDate"
@@ -53,6 +71,16 @@ final class AdManager: NSObject, ObservableObject {
             await MobileAds.shared.start()
             isStarted = true
             loadInterstitial()
+            // 初回起動では起動時広告を出さない（写真許可・ATTと重ねない）。
+            // 2回目以降の起動・復帰で出す
+            let defaults = UserDefaults.standard
+            if defaults.bool(forKey: hasLaunchedKey) {
+                wantsAppOpen = true
+                loadAppOpenAd()
+            } else {
+                defaults.set(true, forKey: hasLaunchedKey)
+                loadAppOpenAd()
+            }
         }
     }
 
@@ -72,6 +100,59 @@ final class AdManager: NSObject, ObservableObject {
                 interstitial = nil
             }
         }
+    }
+
+    /// アプリ起動時広告を先に読み込んでおく
+    private func loadAppOpenAd() {
+        guard isStarted, appOpenAd == nil, !isLoadingAppOpen else { return }
+        isLoadingAppOpen = true
+        Task {
+            defer { isLoadingAppOpen = false }
+            do {
+                let ad = try await AppOpenAd.load(
+                    with: AdConfig.appOpenUnitID, request: Request())
+                ad.fullScreenContentDelegate = self
+                appOpenAd = ad
+                // 起動直後で出したい状態なら、読み込み完了時点で出す
+                if wantsAppOpen {
+                    maybeShowAppOpenAd()
+                }
+            } catch {
+                appOpenAd = nil
+            }
+        }
+    }
+
+    /// 起動時・フォアグラウンド復帰時に呼ぶ。
+    /// 初回起動、判定中・選択中・削除中、広告削除購入者には出さない。
+    /// 長い間隔条件は付けず、短時間の連発だけ防ぐ。
+    func maybeShowAppOpenAd() {
+        guard isStarted, !NoAdsStore.shared.isAdFree else { return }
+        guard UserDefaults.standard.bool(forKey: hasLaunchedKey) else { return }
+        guard !isAppOpenBlocked else {
+            wantsAppOpen = false
+            return
+        }
+        guard !isAppOpenBlockedByScan else {
+            // 判定中は出さず、判定が終わった時点で出す
+            wantsAppOpen = true
+            return
+        }
+        guard UIApplication.shared.applicationState == .active else { return }
+        if let last = lastAppOpenShownAt,
+           Date().timeIntervalSince(last) < AdConfig.appOpenMinInterval {
+            return
+        }
+        guard let ad = appOpenAd, let root = Self.rootViewController() else {
+            wantsAppOpen = true
+            loadAppOpenAd()
+            return
+        }
+        wantsAppOpen = false
+        appOpenAd = nil
+        lastAppOpenShownAt = Date()
+        ad.present(from: root)
+        loadAppOpenAd()
     }
 
     /// 削除完了の区切りで呼ぶ（完了メッセージを閉じた後）。
@@ -146,8 +227,13 @@ extension AdManager: FullScreenContentDelegate {
     /// 全画面広告を閉じたら次を先読みする
     nonisolated func adDidDismissFullScreenContent(_ ad: FullScreenPresentingAd) {
         Task { @MainActor in
-            interstitial = nil
-            loadInterstitial()
+            if ad is AppOpenAd {
+                appOpenAd = nil
+                loadAppOpenAd()
+            } else {
+                interstitial = nil
+                loadInterstitial()
+            }
         }
     }
 
@@ -157,8 +243,13 @@ extension AdManager: FullScreenContentDelegate {
         didFailToPresentFullScreenContentWithError error: Error
     ) {
         Task { @MainActor in
-            interstitial = nil
-            loadInterstitial()
+            if ad is AppOpenAd {
+                appOpenAd = nil
+                loadAppOpenAd()
+            } else {
+                interstitial = nil
+                loadInterstitial()
+            }
         }
     }
 }

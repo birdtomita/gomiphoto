@@ -12,6 +12,9 @@ import UIKit
 struct ContentView: View {
     @State private var store = ScanStore()
     @EnvironmentObject private var noAds: NoAdsStore
+    @Environment(\.scenePhase) private var scenePhase
+    // 削除の実行中か（起動時広告を出さないため）
+    @State private var isDeleting = false
     @State private var category: GarbageCategory = .noPerson
     @State private var detailCandidate: PhotoCandidate?
     @State private var showSettings = false
@@ -73,7 +76,9 @@ struct ContentView: View {
                 Button("キャンセル", role: .cancel) {}
                 Button("削除する", role: .destructive) {
                     Task {
+                        isDeleting = true
                         let count = await store.deleteSelected()
+                        isDeleting = false
                         if count > 0 {
                             // 削除したら選択モードも終わる
                             isSelecting = false
@@ -109,6 +114,23 @@ struct ContentView: View {
         .onChange(of: store.authorization) { _, _ in
             Task { await startAdsIfNeeded() }
         }
+        .onChange(of: scenePhase) { _, phase in
+            // フォアグラウンド復帰時の起動時広告（判定中・選択中・削除中は出さない）
+            if phase == .active {
+                updateAppOpenBlocked()
+                AdManager.shared.maybeShowAppOpenAd()
+            }
+        }
+        .onChange(of: isSelecting) { _, _ in updateAppOpenBlocked() }
+        .onChange(of: store.isScanning) { _, scanning in
+            updateAppOpenBlocked()
+            // 判定が終わったら、待たせていた起動時広告を出す
+            if !scanning {
+                AdManager.shared.maybeShowAppOpenAd()
+            }
+        }
+        .onChange(of: isDeleting) { _, _ in updateAppOpenBlocked() }
+        .onChange(of: showDeleteConfirm) { _, _ in updateAppOpenBlocked() }
         .onAppear {
             if store.canAccessLibrary, !store.hasScannedOnce, !store.isScanning {
                 store.startScan()
@@ -127,6 +149,13 @@ struct ContentView: View {
                 category = first
             }
         }
+    }
+
+    /// 判定中・選択中・削除中は起動時広告を出さないようAdManagerへ伝える
+    private func updateAppOpenBlocked() {
+        AdManager.shared.isAppOpenBlocked =
+            isSelecting || isDeleting || showDeleteConfirm || deletedMessage != nil
+        AdManager.shared.isAppOpenBlockedByScan = store.isScanning
     }
 
     /// 広告削除の購入確認が済んで、写真許可もあるときだけ広告を開始する。
