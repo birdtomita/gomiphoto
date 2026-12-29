@@ -107,9 +107,12 @@ struct SettingsView: View {
                     .disabled(store.keptIDs.isEmpty)
                 }
 
+                // 広告削除の購入・復元（常時表示。設定画面に広告は出さない）
+                NoAdsSection()
+
                 Section("このアプリについて") {
                     LabeledContent("バージョン", value: versionText)
-                    Text("判定はすべて端末内で行います。写真や判定結果が外部に送られることはありません。削除した写真は30日間「最近削除した項目」から戻せます。")
+                    Text("判定はすべて端末内で行います。写真や判定結果が外部に送られることはありません。広告の表示にあたり、Google AdMobが端末の識別子などを取得する場合があります。削除した写真は30日間「最近削除した項目」から戻せます。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

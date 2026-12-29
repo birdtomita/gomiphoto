@@ -11,6 +11,7 @@ import UIKit
 // スクロールできなくなる不具合を繰り返したため入れない。スクロール最優先。
 struct ContentView: View {
     @State private var store = ScanStore()
+    @EnvironmentObject private var noAds: NoAdsStore
     @State private var category: GarbageCategory = .noPerson
     @State private var detailCandidate: PhotoCandidate?
     @State private var showSettings = false
@@ -87,10 +88,26 @@ struct ContentView: View {
                 get: { deletedMessage != nil },
                 set: { if !$0 { deletedMessage = nil } }
             )) {
-                Button("OK") { deletedMessage = nil }
+                Button("OK") {
+                    deletedMessage = nil
+                    // 完了メッセージを見せてから、少し置いて全画面広告（誤タップ防止）。
+                    // 頻度制限はAdManager側（1日3回・最低2分間隔）
+                    if !noAds.isAdFree {
+                        Task {
+                            try? await Task.sleep(nanoseconds: 800_000_000)
+                            AdManager.shared.maybeShowInterstitial()
+                        }
+                    }
+                }
             } message: {
                 Text(deletedMessage ?? "")
             }
+        }
+        .task {
+            await startAdsIfNeeded()
+        }
+        .onChange(of: store.authorization) { _, _ in
+            Task { await startAdsIfNeeded() }
         }
         .onAppear {
             if store.canAccessLibrary, !store.hasScannedOnce, !store.isScanning {
@@ -109,6 +126,15 @@ struct ContentView: View {
             if !enabled.contains(category), let first = store.visibleCategories.first {
                 category = first
             }
+        }
+    }
+
+    /// 広告削除の購入確認が済んで、写真許可もあるときだけ広告を開始する。
+    /// 購入者にはATT確認も出さない。
+    private func startAdsIfNeeded() async {
+        await noAds.start()
+        if store.canAccessLibrary, !noAds.isAdFree {
+            AdManager.shared.start()
         }
     }
 
@@ -160,6 +186,8 @@ struct ContentView: View {
                         .padding(.bottom, 4)
                 }
                 grid
+                // バナーは一覧の下、選択バーの上に置く（重ならない）
+                AdBannerSlot()
             }
             // 選択モード中は常に出す（0枚でも削除先が見える）。
             // 通常モードでも、詳細画面から選んだ分があれば出す。

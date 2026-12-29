@@ -6,6 +6,10 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		AD2200000000000000000007 /* GoogleMobileAds in Frameworks */ = {isa = PBXBuildFile; productRef = AD2200000000000000000005 /* GoogleMobileAds */; };
+/* End PBXBuildFile section */
+
 /* Begin PBXFileReference section */
 		94B488262FA9598C00A91848 /* GomiPhoto.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = GomiPhoto.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -13,16 +17,30 @@
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		94B488282FA9598C00A91848 /* GomiPhoto */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				AD2200000000000000000009 /* Exceptions for "GomiPhoto" folder in "GomiPhoto" target */,
+			);
 			path = GomiPhoto;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		AD2200000000000000000009 /* Exceptions for "GomiPhoto" folder in "GomiPhoto" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = 94B488252FA9598C00A91848 /* GomiPhoto */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		94B488232FA9598C00A91848 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				AD2200000000000000000007 /* GoogleMobileAds in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -66,6 +84,7 @@
 			);
 			name = GomiPhoto;
 			packageProductDependencies = (
+				AD2200000000000000000005 /* GoogleMobileAds */,
 			);
 			productName = GomiPhoto;
 			productReference = 94B488262FA9598C00A91848 /* GomiPhoto.app */;
@@ -94,6 +113,9 @@
 				Base,
 			);
 			mainGroup = 94B4881D2FA9598B00A91848;
+			packageReferences = (
+				AD2200000000000000000008 /* XCRemoteSwiftPackageReference "swift-package-manager-google-mobile-ads" */,
+			);
 			minimizedProjectReferenceProxies = 1;
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 94B488272FA9598C00A91848 /* Products */;
@@ -144,6 +166,25 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		AD2200000000000000000008 /* XCRemoteSwiftPackageReference "swift-package-manager-google-mobile-ads" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/googleads/swift-package-manager-google-mobile-ads.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 13.0.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		AD2200000000000000000005 /* GoogleMobileAds */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AD2200000000000000000008 /* XCRemoteSwiftPackageReference "swift-package-manager-google-mobile-ads" */;
+			productName = GoogleMobileAds;
+		};
+/* End XCSwiftPackageProductDependency section */
 
 /* Begin XCBuildConfiguration section */
 		94B4882F2FA9598D00A91848 /* Debug */ = {
@@ -279,6 +320,7 @@
 				CURRENT_PROJECT_VERSION = 12;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = GomiPhoto/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "ゴミ写真整理";
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.photography";
@@ -316,6 +358,7 @@
 				CURRENT_PROJECT_VERSION = 12;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = GomiPhoto/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "ゴミ写真整理";
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.photography";
