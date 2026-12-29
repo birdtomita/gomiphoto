@@ -256,29 +256,46 @@ extension AdManager: FullScreenContentDelegate {
 
 /// 一覧画面の下のバナー置き場。広告削除済みなら何も出さず、
 /// SDK開始前も高さを取らない。選択バーの上に置くので重ならない。
+/// 広告が読み込めるまでは枠を畳んでおく（新ユニットで配信が始まる前や
+/// フィルがない間、白い空き枠が残らないように）。
 struct AdBannerSlot: View {
     @EnvironmentObject private var noAds: NoAdsStore
     @ObservedObject private var adManager = AdManager.shared
+    /// 広告が読み込めたか。読み込めるまで高さ0で畳む
+    @State private var isAdLoaded = false
 
     var body: some View {
         if !noAds.isAdFree && adManager.isStarted {
             GeometryReader { geometry in
-                BannerAdView(width: geometry.size.width)
+                BannerAdView(width: geometry.size.width, isAdLoaded: $isAdLoaded)
+                    .frame(height: 50)
             }
-            .frame(height: 50)
+            .frame(height: isAdLoaded ? 50 : 0)
+            .clipped()
+            .animation(.easeInOut(duration: 0.25), value: isAdLoaded)
         }
     }
 }
 
-/// AdMobバナーのSwiftUIラッパー。幅に合わせたアダプティブサイズ
+/// AdMobバナーのSwiftUIラッパー。幅に合わせたアダプティブサイズ。
+/// 読み込み結果を親へ伝え、失敗したら少し待って再試行する
+/// （枠は畳んだままなので、配信が始まればその時点で開く）。
 private struct BannerAdView: UIViewRepresentable {
     let width: CGFloat
+    @Binding var isAdLoaded: Bool
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(isAdLoaded: $isAdLoaded)
+    }
 
     func makeUIView(context: Context) -> BannerView {
         let adSize = portraitAnchoredAdaptiveBanner(width: max(width, 320))
         let banner = BannerView(adSize: adSize)
         banner.adUnitID = AdConfig.bannerUnitID
         banner.rootViewController = AdManager.rootViewController()
+        // 読み込み前・切り替え時に白地が見えないよう背景は透明に
+        banner.backgroundColor = .clear
+        banner.delegate = context.coordinator
         banner.load(Request())
         return banner
     }
@@ -287,6 +304,52 @@ private struct BannerAdView: UIViewRepresentable {
         // 提示元がまだ取れていなかった場合に備えて補う
         if uiView.rootViewController == nil {
             uiView.rootViewController = AdManager.rootViewController()
+        }
+    }
+
+    static func dismantleUIView(_ uiView: BannerView, coordinator: Coordinator) {
+        coordinator.cancelRetry()
+        uiView.delegate = nil
+    }
+
+    /// バナーの読み込み結果を受け取る係
+    final class Coordinator: NSObject, BannerViewDelegate {
+        private let isAdLoaded: Binding<Bool>
+        private var retryTask: Task<Void, Never>?
+
+        init(isAdLoaded: Binding<Bool>) {
+            self.isAdLoaded = isAdLoaded
+        }
+
+        func cancelRetry() {
+            retryTask?.cancel()
+            retryTask = nil
+        }
+
+        /// 読み込めたら枠を開く
+        func bannerViewDidReceiveAd(_ bannerView: BannerView) {
+            cancelRetry()
+            Task { @MainActor in
+                isAdLoaded.wrappedValue = true
+            }
+        }
+
+        /// フィルがない等で失敗したら枠は畳んだまま、30秒後に再試行する
+        func bannerView(
+            _ bannerView: BannerView,
+            didFailToReceiveAdWithError error: Error
+        ) {
+            Task { @MainActor in
+                isAdLoaded.wrappedValue = false
+            }
+            cancelRetry()
+            retryTask = Task { [weak bannerView] in
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
+                guard !Task.isCancelled, let bannerView else { return }
+                await MainActor.run {
+                    bannerView.load(Request())
+                }
+            }
         }
     }
 }
