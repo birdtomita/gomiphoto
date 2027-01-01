@@ -38,11 +38,22 @@ final class AdManager: NSObject, ObservableObject {
 
     /// SDK開始済みか。バナーはこれがtrueになってから読み込む
     @Published private(set) var isStarted = false
+    @Published private(set) var bannerStatus = "未読み込み"
+    @Published private(set) var interstitialStatus = "未読み込み"
+    @Published private(set) var appOpenStatus = "未読み込み"
+    func noteBannerLoaded() { bannerStatus = "表示中" }
+    func noteBannerFailed(_ error: Error) { bannerStatus = "読み込み失敗: \(error.localizedDescription)" }
 
     private var interstitial: InterstitialAd?
+    private var interstitialLoadedAt: Date?
     private var isLoadingInterstitial = false
+    private var isRetryingInterstitialLoad = false
+    private var isPresentingFullScreen = false
     private var appOpenAd: AppOpenAd?
+    private var appOpenLoadedAt: Date?
     private var isLoadingAppOpen = false
+    private var isRetryingAppOpenLoad = false
+    private let freshInterval: TimeInterval = 50 * 60
     /// 起動直後など、読み込みが終わったら出したい状態か
     private var wantsAppOpen = false
     /// 選択中・削除中など、起動時広告を出してはいけない状態か（画面側が更新する）。
@@ -84,28 +95,61 @@ final class AdManager: NSObject, ObservableObject {
         }
     }
 
-    /// 全画面広告を先に読み込んでおく（削除後すぐ出せるように）
+    private func todayInterstitialCount() -> Int {
+        let d = UserDefaults.standard
+        guard d.string(forKey: countDateKey) == Self.dayString(Date()) else { return 0 }
+        return d.integer(forKey: countKey)
+    }
+    /// 全画面広告を先に読み込んでおく。失敗したら30秒後に再試行
     private func loadInterstitial() {
         guard isStarted, interstitial == nil, !isLoadingInterstitial else { return }
         isLoadingInterstitial = true
+        interstitialStatus = "読み込み中（今日\(todayInterstitialCount())/\(AdConfig.interstitialDailyLimit)回）"
         Task {
             defer { isLoadingInterstitial = false }
             do {
-                let ad = try await InterstitialAd.load(
-                    with: AdConfig.interstitialUnitID, request: Request())
+                let ad = try await InterstitialAd.load(with: AdConfig.interstitialUnitID, request: Request())
                 ad.fullScreenContentDelegate = self
                 interstitial = ad
+                let loadedAt = Date(); interstitialLoadedAt = loadedAt
+                interstitialStatus = "表示待ち（今日\(todayInterstitialCount())/\(AdConfig.interstitialDailyLimit)回）"
+                scheduleRefresh(loadedAt: loadedAt, isAppOpen: false)
             } catch {
-                // 読み込めなければ今回は出さないだけ。次の削除で再試行する
-                interstitial = nil
+                interstitial = nil; interstitialLoadedAt = nil
+                interstitialStatus = "読み込み失敗: \(error.localizedDescription)"
+                scheduleLoadRetry(isAppOpen: false)
             }
         }
     }
-
+    private func scheduleLoadRetry(isAppOpen: Bool) {
+        if isAppOpen {
+            guard !isRetryingAppOpenLoad else { return }
+            isRetryingAppOpenLoad = true
+            Task { try? await Task.sleep(nanoseconds: 30_000_000_000); isRetryingAppOpenLoad = false; loadAppOpenAd() }
+        } else {
+            guard !isRetryingInterstitialLoad else { return }
+            isRetryingInterstitialLoad = true
+            Task { try? await Task.sleep(nanoseconds: 30_000_000_000); isRetryingInterstitialLoad = false; loadInterstitial() }
+        }
+    }
+    private func scheduleRefresh(loadedAt: Date, isAppOpen: Bool) {
+        Task {
+            try? await Task.sleep(nanoseconds: UInt64(freshInterval * 1_000_000_000))
+            guard !isPresentingFullScreen else { return }
+            if isAppOpen {
+                guard appOpenAd != nil, appOpenLoadedAt == loadedAt else { return }
+                appOpenAd = nil; appOpenLoadedAt = nil; loadAppOpenAd()
+            } else {
+                guard interstitial != nil, interstitialLoadedAt == loadedAt else { return }
+                interstitial = nil; interstitialLoadedAt = nil; loadInterstitial()
+            }
+        }
+    }
     /// アプリ起動時広告を先に読み込んでおく
     private func loadAppOpenAd() {
         guard isStarted, appOpenAd == nil, !isLoadingAppOpen else { return }
         isLoadingAppOpen = true
+        appOpenStatus = "読み込み中"
         Task {
             defer { isLoadingAppOpen = false }
             do {
@@ -113,12 +157,17 @@ final class AdManager: NSObject, ObservableObject {
                     with: AdConfig.appOpenUnitID, request: Request())
                 ad.fullScreenContentDelegate = self
                 appOpenAd = ad
+                let loadedAt = Date(); appOpenLoadedAt = loadedAt
+                appOpenStatus = "表示待ち"
+                scheduleRefresh(loadedAt: loadedAt, isAppOpen: true)
                 // 起動直後で出したい状態なら、読み込み完了時点で出す
                 if wantsAppOpen {
                     maybeShowAppOpenAd()
                 }
             } catch {
-                appOpenAd = nil
+                appOpenAd = nil; appOpenLoadedAt = nil
+                appOpenStatus = "読み込み失敗: \(error.localizedDescription)"
+                scheduleLoadRetry(isAppOpen: true)
             }
         }
     }
@@ -143,37 +192,60 @@ final class AdManager: NSObject, ObservableObject {
            Date().timeIntervalSince(last) < AdConfig.appOpenMinInterval {
             return
         }
-        guard let ad = appOpenAd, let root = Self.rootViewController() else {
+        if appOpenAd != nil, let loadedAt = appOpenLoadedAt,
+           Date().timeIntervalSince(loadedAt) >= freshInterval {
+            appOpenAd = nil; appOpenLoadedAt = nil
+        }
+        guard let ad = appOpenAd, !isPresentingFullScreen else {
             wantsAppOpen = true
             loadAppOpenAd()
             return
         }
         wantsAppOpen = false
-        appOpenAd = nil
-        lastAppOpenShownAt = Date()
-        ad.present(from: root)
-        loadAppOpenAd()
+        isPresentingFullScreen = true
+        Task {
+            for _ in 0..<6 {
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                guard appOpenAd === ad else { isPresentingFullScreen = false; return }
+                guard !isAppOpenBlocked, !isAppOpenBlockedByScan,
+                      UIApplication.shared.applicationState == .active,
+                      let top = Self.topViewController(), top.view.window != nil,
+                      !top.isBeingPresented, !top.isBeingDismissed else { continue }
+                lastAppOpenShownAt = Date()
+                ad.present(from: top)
+                return
+            }
+            isPresentingFullScreen = false
+            appOpenStatus = "表示待ち（提示先の画面が安定しませんでした）"
+        }
     }
 
     /// 削除完了の区切りで呼ぶ（完了メッセージを閉じた後）。
     /// 頻度制限（1日3回・最低間隔）を超えていたら出さない。
     func maybeShowInterstitial() {
-        guard isStarted, !NoAdsStore.shared.isAdFree else { return }
+        guard isStarted, !NoAdsStore.shared.isAdFree, !isPresentingFullScreen else { return }
         guard canShowInterstitialNow() else {
-            loadInterstitial()
-            return
+            interstitialStatus = todayInterstitialCount() >= AdConfig.interstitialDailyLimit
+                ? "今日の上限（\(AdConfig.interstitialDailyLimit)回）に達しています" : "前回から間隔待ち"
+            loadInterstitial(); return
         }
-        guard interstitial != nil, let root = Self.rootViewController() else {
-            loadInterstitial()
-            return
+        if interstitial != nil, let loadedAt = interstitialLoadedAt,
+           Date().timeIntervalSince(loadedAt) >= freshInterval {
+            interstitial = nil; interstitialLoadedAt = nil
         }
-        // アラートを閉じた直後の提示競合と誤タップを避けるため少し待つ
+        guard let ad = interstitial else { loadInterstitial(); return }
+        isPresentingFullScreen = true
         Task {
-            try? await Task.sleep(nanoseconds: 600_000_000)
-            guard let current = interstitial, !NoAdsStore.shared.isAdFree else { return }
-            interstitial = nil
-            recordInterstitialShown()
-            current.present(from: root)
+            for _ in 0..<6 {
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                guard interstitial === ad else { isPresentingFullScreen = false; return }
+                guard let top = Self.topViewController(), top.view.window != nil,
+                      !top.isBeingPresented, !top.isBeingDismissed else { continue }
+                ad.present(from: top)
+                return
+            }
+            isPresentingFullScreen = false
+            interstitialStatus = "表示待ち（提示先の画面が安定しませんでした）"
         }
     }
 
@@ -221,134 +293,125 @@ final class AdManager: NSObject, ObservableObject {
         return scene?.keyWindow?.rootViewController
             ?? scene?.windows.first?.rootViewController
     }
+    static func topViewController() -> UIViewController? {
+        var top = rootViewController()
+        while let presented = top?.presentedViewController { top = presented }
+        return top
+    }
 }
 
 extension AdManager: FullScreenContentDelegate {
-    /// 全画面広告を閉じたら次を先読みする
-    nonisolated func adDidDismissFullScreenContent(_ ad: FullScreenPresentingAd) {
+    nonisolated func adWillPresentFullScreenContent(_ ad: FullScreenPresentingAd) {
         Task { @MainActor in
             if ad is AppOpenAd {
-                appOpenAd = nil
-                loadAppOpenAd()
+                appOpenStatus = "表示中"
             } else {
-                interstitial = nil
-                loadInterstitial()
+                recordInterstitialShown()
+                interstitialStatus = "表示中（今日\(todayInterstitialCount())/\(AdConfig.interstitialDailyLimit)回）"
             }
         }
     }
-
-    /// 表示に失敗したら捨てて次を先読みする
-    nonisolated func ad(
-        _ ad: FullScreenPresentingAd,
-        didFailToPresentFullScreenContentWithError error: Error
-    ) {
+    nonisolated func adDidDismissFullScreenContent(_ ad: FullScreenPresentingAd) {
         Task { @MainActor in
+            isPresentingFullScreen = false
             if ad is AppOpenAd {
-                appOpenAd = nil
-                loadAppOpenAd()
+                appOpenAd = nil; appOpenLoadedAt = nil; loadAppOpenAd()
             } else {
-                interstitial = nil
-                loadInterstitial()
+                interstitial = nil; interstitialLoadedAt = nil; loadInterstitial()
+            }
+        }
+    }
+    nonisolated func ad(_ ad: FullScreenPresentingAd, didFailToPresentFullScreenContentWithError error: Error) {
+        Task { @MainActor in
+            isPresentingFullScreen = false
+            if ad is AppOpenAd {
+                appOpenAd = nil; appOpenLoadedAt = nil; loadAppOpenAd()
+                appOpenStatus = "表示失敗: \(error.localizedDescription)"
+            } else {
+                interstitial = nil; interstitialLoadedAt = nil; loadInterstitial()
+                interstitialStatus = "表示失敗: \(error.localizedDescription)"
             }
         }
     }
 }
 
-/// 一覧画面の下のバナー置き場。広告削除済みなら何も出さず、
-/// SDK開始前も高さを取らない。選択バーの上に置くので重ならない。
-/// 広告が読み込めるまでは枠を畳んでおく（新ユニットで配信が始まる前や
-/// フィルがない間、白い空き枠が残らないように）。
+/// 一覧画面の下のバナー置き場。読み込める前から実寸の高さを確保する。
+/// 高さ0に畳んだまま読み込ませると表示枠が開く前に読み込みが進まず出ない
+/// （野球で2027-01-01に実機確認）。読み込み前は「広告」とだけ出す。
 struct AdBannerSlot: View {
     @EnvironmentObject private var noAds: NoAdsStore
     @ObservedObject private var adManager = AdManager.shared
-    /// 広告が読み込めたか。読み込めるまで高さ0で畳む
-    @State private var isAdLoaded = false
-
+    @State private var isLoaded = false
+    @State private var bannerHeight: CGFloat = 50
     var body: some View {
         if !noAds.isAdFree && adManager.isStarted {
             GeometryReader { geometry in
-                BannerAdView(width: geometry.size.width, isAdLoaded: $isAdLoaded)
-                    .frame(height: 50)
+                ZStack {
+                    if !isLoaded {
+                        Text("広告").font(.caption).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(Color.secondary.opacity(0.08))
+                    }
+                    BannerAdView(width: geometry.size.width, isLoaded: $isLoaded)
+                }
+                .frame(width: geometry.size.width, height: bannerHeight)
+                .onChange(of: geometry.size.width, initial: true) { _, width in
+                    bannerHeight = max(50, portraitAnchoredAdaptiveBanner(width: max(width, 320)).size.height)
+                }
             }
-            .frame(height: isAdLoaded ? 50 : 0)
-            .clipped()
-            .animation(.easeInOut(duration: 0.25), value: isAdLoaded)
+            .frame(height: bannerHeight)
         }
     }
 }
 
-/// AdMobバナーのSwiftUIラッパー。幅に合わせたアダプティブサイズ。
-/// 読み込み結果を親へ伝え、失敗したら少し待って再試行する
-/// （枠は畳んだままなので、配信が始まればその時点で開く）。
 private struct BannerAdView: UIViewRepresentable {
     let width: CGFloat
-    @Binding var isAdLoaded: Bool
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(isAdLoaded: $isAdLoaded)
-    }
-
+    @Binding var isLoaded: Bool
+    func makeCoordinator() -> Coordinator { Coordinator(isLoaded: $isLoaded) }
     func makeUIView(context: Context) -> BannerView {
-        let adSize = portraitAnchoredAdaptiveBanner(width: max(width, 320))
-        let banner = BannerView(adSize: adSize)
+        let banner = BannerView(adSize: portraitAnchoredAdaptiveBanner(width: max(width, 320)))
         banner.adUnitID = AdConfig.bannerUnitID
         banner.rootViewController = AdManager.rootViewController()
-        // 読み込み前・切り替え時に白地が見えないよう背景は透明に
         banner.backgroundColor = .clear
+        banner.isOpaque = false
         banner.delegate = context.coordinator
-        banner.load(Request())
+        if banner.rootViewController != nil {
+            context.coordinator.didRequest = true
+            banner.load(Request())
+        }
         return banner
     }
-
     func updateUIView(_ uiView: BannerView, context: Context) {
-        // 提示元がまだ取れていなかった場合に備えて補う
         if uiView.rootViewController == nil {
             uiView.rootViewController = AdManager.rootViewController()
         }
+        if uiView.rootViewController != nil, !context.coordinator.didRequest {
+            context.coordinator.didRequest = true
+            uiView.load(Request())
+        }
     }
-
     static func dismantleUIView(_ uiView: BannerView, coordinator: Coordinator) {
         coordinator.cancelRetry()
         uiView.delegate = nil
     }
-
-    /// バナーの読み込み結果を受け取る係
     final class Coordinator: NSObject, BannerViewDelegate {
-        private let isAdLoaded: Binding<Bool>
+        @Binding var isLoaded: Bool
+        var didRequest = false
         private var retryTask: Task<Void, Never>?
-
-        init(isAdLoaded: Binding<Bool>) {
-            self.isAdLoaded = isAdLoaded
-        }
-
-        func cancelRetry() {
-            retryTask?.cancel()
-            retryTask = nil
-        }
-
-        /// 読み込めたら枠を開く
+        init(isLoaded: Binding<Bool>) { _isLoaded = isLoaded }
+        func cancelRetry() { retryTask?.cancel(); retryTask = nil }
         func bannerViewDidReceiveAd(_ bannerView: BannerView) {
-            cancelRetry()
-            Task { @MainActor in
-                isAdLoaded.wrappedValue = true
-            }
+            cancelRetry(); isLoaded = true
+            Task { @MainActor in AdManager.shared.noteBannerLoaded() }
         }
-
-        /// フィルがない等で失敗したら枠は畳んだまま、30秒後に再試行する
-        func bannerView(
-            _ bannerView: BannerView,
-            didFailToReceiveAdWithError error: Error
-        ) {
-            Task { @MainActor in
-                isAdLoaded.wrappedValue = false
-            }
+        func bannerView(_ bannerView: BannerView, didFailToReceiveAdWithError error: Error) {
+            isLoaded = false
+            Task { @MainActor in AdManager.shared.noteBannerFailed(error) }
             cancelRetry()
             retryTask = Task { [weak bannerView] in
                 try? await Task.sleep(nanoseconds: 30_000_000_000)
                 guard !Task.isCancelled, let bannerView else { return }
-                await MainActor.run {
-                    bannerView.load(Request())
-                }
+                bannerView.load(Request())
             }
         }
     }

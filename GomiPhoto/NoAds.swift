@@ -143,6 +143,7 @@ final class NoAdsStore: ObservableObject {
 /// 設定画面の広告削除セクション。購入・復元ボタンを常時表示する
 struct NoAdsSection: View {
     @EnvironmentObject private var noAds: NoAdsStore
+    @ObservedObject private var adManager = AdManager.shared
 
     var body: some View {
         Section {
@@ -177,6 +178,11 @@ struct NoAdsSection: View {
             .font(.footnote)
             if let message = noAds.statusMessage {
                 Text(message).font(.footnote).foregroundStyle(.secondary)
+            }
+            if !noAds.isAdFree {
+                Text("バナー広告: \(adManager.bannerStatus)").font(.footnote).foregroundStyle(.secondary)
+                Text("起動時広告: \(adManager.appOpenStatus)").font(.footnote).foregroundStyle(.secondary)
+                Text("全画面広告: \(adManager.interstitialStatus)").font(.footnote).foregroundStyle(.secondary)
             }
             if let message = noAds.errorMessage {
                 Text(message).font(.footnote).foregroundStyle(.red)
